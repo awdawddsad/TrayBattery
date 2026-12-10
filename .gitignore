@@ -1,0 +1,18 @@
+# Build outputs & packages
+bin/
+obj/
+dist/
+
+# Visual Studio / Editor
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Temporary & OS files
+*.tmp
+*.log
+*.cache
+.DS_Store
+Thumbs.db

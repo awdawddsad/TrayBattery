@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Release</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{8A4E2F1B-9C3D-4E5A-B678-1234567890AB}</ProjectGuid>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>TrayBattery</RootNamespace>
+    <AssemblyName>TrayBattery</AssemblyName>
+    <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
+    <FileAlignment>512</FileAlignment>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <Deterministic>true</Deterministic>
+    <LangVersion>7.3</LangVersion>
+    <ApplicationIcon>Assets\TrayBattery.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <DebugType>none</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Runtime.Serialization" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Xml" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="Models\AppConfig.cs" />
+    <Compile Include="Models\BatteryHistoryStore.cs" />
+    <Compile Include="Models\CustomHidProtocolRule.cs" />
+    <Compile Include="Models\DeviceBatteryInfo.cs" />
+    <Compile Include="Models\DiagnosticDeviceEntry.cs" />
+    <Compile Include="Models\ManualUsbDeviceEntry.cs" />
+    <Compile Include="Native\Win32Native.cs" />
+    <Compile Include="Program.cs" />
+    <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="Providers\BluetoothBatteryProvider.cs" />
+    <Compile Include="Providers\CustomHidRuleProvider.cs" />
+    <Compile Include="Providers\GamingHeadsetProvider.cs" />
+    <Compile Include="Providers\HidProtocolHelper.cs" />
+    <Compile Include="Providers\IBatteryProvider.cs" />
+    <Compile Include="Providers\LogitechHidppProvider.cs" />
+    <Compile Include="Providers\ManualUsbDeviceProvider.cs" />
+    <Compile Include="Providers\PnpDeviceHelper.cs" />
+    <Compile Include="Providers\RazerHidProvider.cs" />
+    <Compile Include="Providers\SimulatedBatteryProvider.cs" />
+    <Compile Include="Providers\SonyGamepadProvider.cs" />
+    <Compile Include="Providers\StandardHidBatteryProvider.cs" />
+    <Compile Include="Providers\UsbDeviceScanner.cs" />
+    <Compile Include="Providers\VendorWirelessProvider.cs" />
+    <Compile Include="Services\AutoStartService.cs" />
+    <Compile Include="Services\BatteryHistoryService.cs" />
+    <Compile Include="Services\BatteryMonitorService.cs" />
+    <Compile Include="Services\ConfigService.cs" />
+    <Compile Include="Services\ThemeService.cs" />
+    <Compile Include="UI\AddDeviceForm.cs" />
+    <Compile Include="UI\DashboardForm.cs" />
+    <Compile Include="UI\DiagnosticsForm.cs" />
+    <Compile Include="UI\FlyoutForm.cs" />
+    <Compile Include="UI\ModernMenuRenderer.cs" />
+    <Compile Include="UI\SettingsForm.cs" />
+    <Compile Include="UI\TrayApplicationContext.cs" />
+    <Compile Include="UI\TrayIconRenderer.cs" />
+    <Compile Include="UI\UiDrawingHelper.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="app.manifest" />
+    <None Include="Assets\TrayBattery.ico" />
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>
