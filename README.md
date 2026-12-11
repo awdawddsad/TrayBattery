@@ -2,7 +2,7 @@
 
 一款隱藏於 Windows 任務欄右下角（系統匣）的輕量級外設電量監控工具，無需安裝或開啟各品牌肥大的官方驅動，即可即時掌握滑鼠、鍵盤、無線耳機、遊戲手把與自訂 USB 裝置的電量狀態。
 
-- **純淨輕量**：基於 Windows 內建 `.NET Framework 4.7.2` 與 WinForms 開發，**零外部 NuGet 相依套件**，編譯後僅單一 `.exe`（約 360 KB）。
+- **純淨輕量**：基於 Windows 內建 `.NET Framework 4.7.2` 與 WinForms 開發，**零外部 NuGet 相依套件**，編譯後僅單一 `.exe`（約 420 KB）。
 - **免安裝官方驅動**：透過 Windows PnP、Bluetooth、HID Feature / Output / Input Report 與原廠公開／社群逆向協定直接讀取電量。
 
 ---
@@ -31,6 +31,8 @@
 - **順手操作**：左鍵點擊名稱即可原地改名（留空則維持不變）、右鍵選單快速刪除或隱藏裝置。
 - **品牌協定獨立開關與一鍵匯出診斷報告**：可單獨關閉特定品牌協定避免與官方驅動衝突；「裝置診斷資訊」可列出所有 HID 介面的 `VID` / `PID` / `UsagePage` / 封包長度並匯出 `.txt` 報告。
 - **低電量提醒與深淺主題**：支援深色、淺色與跟隨 Windows 系統主題，可自訂低電量通知門檻與開機自動啟動。
+- **GitHub 一鍵檢查更新與靜默升級**：主視窗頂部版本膠囊可即時檢查 GitHub Releases 最新版本，下載時嚴格限制受信任的 GitHub HTTPS 來源並校驗檔案大小與 SHA-256 雜湊，支援安裝版與免安裝版自動靜默升級重啟。
+- **高 DPI 螢幕適配（PerMonitorV2）**：全視窗與自繪向量圖示支援 125% / 150% / 200% 與跨螢幕動態縮放。
 
 ---
 
@@ -67,6 +69,7 @@ powershell -ExecutionPolicy Bypass -File ".\Installer\Build-Installer.ps1"
 - `Models/`：設定結構（`AppConfig`）、裝置資訊、歷史紀錄與 JSON 規則模型
 - `Native/`：Win32 P/Invoke 宣告（HID、SetupAPI、CfgMgr32、DWM、XInput）
 - `Providers/`：各品牌與系統層電量探測器（共用 `HidProtocolHelper` 與 `PollScanCache`）
-- `Services/`：背景輪詢排程（`BatteryMonitorService`）、設定讀寫、電量歷史、開機啟動與主題管理
-- `UI/`：系統匣控制、懸浮列表（`FlyoutForm`）、主面板（`DashboardForm`）、設定、診斷與 USB 加入視窗
-- `Installer/`：Inno Setup 6 安裝腳本（`TrayBattery.iss`）、一鍵打包腳本（`Build-Installer.ps1`）與說明檔
+- `Services/`：背景輪詢排程（`BatteryMonitorService`）、設定讀寫、電量歷史、GitHub 自動更新（`UpdateService`）、開機啟動與主題管理
+- `UI/`：系統匣控制、懸浮列表（`FlyoutForm`）、主面板（`DashboardForm`）、更新對話框（`UpdateDialogForm`）、設定、診斷與 USB 加入視窗
+- `SelfTestRunner.cs`：獨立自動化回歸測試套件（由 `--self-test` 觸發）
+- `Installer/`：Inno Setup 6 安裝腳本（`TrayBattery.iss`）、一鍵打包腳本（`Build-Installer.ps1`，自動讀取組件版號）與說明檔
