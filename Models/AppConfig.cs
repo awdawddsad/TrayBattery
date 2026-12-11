@@ -29,6 +29,9 @@ namespace TrayBattery.Models
         public DateTime LastUpdated { get; set; }
 
         [DataMember]
+        public string ProviderKey { get; set; }
+
+        [DataMember]
         public string ProviderName { get; set; }
 
         [DataMember]
@@ -46,6 +49,7 @@ namespace TrayBattery.Models
                 IsCharging = ResolveChargingState(isSleeping),
                 IsSleeping = isSleeping,
                 LastUpdated = LastUpdated,
+                ProviderKey = ProviderKey,
                 ProviderName = ProviderName,
                 ExtraInfo = ExtraInfo
             };
@@ -67,6 +71,7 @@ namespace TrayBattery.Models
                 BatteryPercent = BatteryPercent,
                 IsCharging = IsCharging,
                 LastUpdated = LastUpdated,
+                ProviderKey = ProviderKey,
                 ProviderName = ProviderName,
                 ExtraInfo = ExtraInfo
             };
@@ -83,6 +88,7 @@ namespace TrayBattery.Models
                 BatteryPercent = info.BatteryPercent,
                 IsCharging = info.IsCharging,
                 LastUpdated = info.LastUpdated,
+                ProviderKey = info.ProviderKey,
                 ProviderName = info.ProviderName,
                 ExtraInfo = info.ExtraInfo
             };
@@ -181,7 +187,15 @@ namespace TrayBattery.Models
             }
             else if (!Equals(CustomNames.Comparer, StringComparer.OrdinalIgnoreCase))
             {
-                CustomNames = new Dictionary<string, string>(CustomNames, StringComparer.OrdinalIgnoreCase);
+                var normalizedNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in CustomNames)
+                {
+                    if (!string.IsNullOrEmpty(kv.Key))
+                    {
+                        normalizedNames[kv.Key] = kv.Value;
+                    }
+                }
+                CustomNames = normalizedNames;
             }
 
             if (HiddenDeviceIds == null)
@@ -195,7 +209,15 @@ namespace TrayBattery.Models
             }
             else if (!Equals(LastKnownDevices.Comparer, StringComparer.OrdinalIgnoreCase))
             {
-                LastKnownDevices = new Dictionary<string, CachedDeviceSnapshot>(LastKnownDevices, StringComparer.OrdinalIgnoreCase);
+                var normalizedSnapshots = new Dictionary<string, CachedDeviceSnapshot>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in LastKnownDevices)
+                {
+                    if (!string.IsNullOrEmpty(kv.Key) && kv.Value != null)
+                    {
+                        normalizedSnapshots[kv.Key] = kv.Value;
+                    }
+                }
+                LastKnownDevices = normalizedSnapshots;
             }
 
             if (ManualUsbDevices == null)
@@ -264,9 +286,23 @@ namespace TrayBattery.Models
         {
             if (device == null) return string.Empty;
             string custom;
-            if (!string.IsNullOrEmpty(device.Id) && CustomNames != null && CustomNames.TryGetValue(device.Id, out custom) && !string.IsNullOrWhiteSpace(custom))
+            if (CustomNames != null)
             {
-                return custom.Trim();
+                if (!string.IsNullOrEmpty(device.Id) && CustomNames.TryGetValue(device.Id, out custom) && !string.IsNullOrWhiteSpace(custom))
+                {
+                    return custom.Trim();
+                }
+                if (device.AliasIds != null)
+                {
+                    for (int i = 0; i < device.AliasIds.Count; i++)
+                    {
+                        string aliasId = device.AliasIds[i];
+                        if (!string.IsNullOrEmpty(aliasId) && CustomNames.TryGetValue(aliasId, out custom) && !string.IsNullOrWhiteSpace(custom))
+                        {
+                            return custom.Trim();
+                        }
+                    }
+                }
             }
             return string.IsNullOrWhiteSpace(device.DefaultName) ? "未命名外設" : device.DefaultName.Trim();
         }

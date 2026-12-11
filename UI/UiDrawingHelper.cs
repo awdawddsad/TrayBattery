@@ -89,6 +89,44 @@ namespace TrayBattery.UI
             }
         }
 
+        public static float GetDpiScale(Control control)
+        {
+            if (control == null) return 1f;
+            try
+            {
+                int dpi = control.DeviceDpi;
+                if (dpi > 0)
+                {
+                    return Math.Max(1f, dpi / 96f);
+                }
+            }
+            catch
+            {
+            }
+            return 1f;
+        }
+
+        public static int ScalePx(int px, float scale)
+        {
+            return (int)Math.Round(px * scale);
+        }
+
+        public static void EnableDpiScaling(Form form)
+        {
+            if (form == null) return;
+            form.AutoScaleDimensions = new SizeF(96f, 96f);
+            form.AutoScaleMode = AutoScaleMode.Dpi;
+        }
+
+        public static void ScaleListViewColumns(ListView listView, float scale)
+        {
+            if (listView == null || Math.Abs(scale - 1f) < 0.01f) return;
+            foreach (ColumnHeader col in listView.Columns)
+            {
+                col.Width = ScalePx(col.Width, scale);
+            }
+        }
+
         public static string FormatRelativeTime(DateTime timestamp)
         {
             TimeSpan diff = DateTime.Now - timestamp;

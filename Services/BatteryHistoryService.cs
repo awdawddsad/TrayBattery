@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.Serialization.Json;
 using System.Text;
+using System.Threading;
 using TrayBattery.Models;
 
 namespace TrayBattery.Services
@@ -18,6 +19,15 @@ namespace TrayBattery.Services
         private readonly string _historyPath;
         private readonly object _ioLock = new object();
         private Dictionary<string, List<BatterySample>> _devices;
+        private bool _loadFailedIo;
+
+        public bool LastLoadHadIoError
+        {
+            get
+            {
+                lock (_ioLock) return _loadFailedIo;
+            }
+        }
 
         public BatteryHistoryService(string customHistoryPath = null)
         {
@@ -103,6 +113,34 @@ namespace TrayBattery.Services
                     }
                 }
 
+                // Prune expired samples across ALL persisted devices (including disconnected/stale ones)
+                var emptyKeys = new List<string>();
+                foreach (var kv in _devices)
+                {
+                    if (kv.Value == null)
+                    {
+                        emptyKeys.Add(kv.Key);
+                        continue;
+                    }
+                    int countBefore = kv.Value.Count;
+                    kv.Value.RemoveAll(s => s == null || s.UnixSeconds < cutoffSec);
+                    if (kv.Value.Count != countBefore)
+                    {
+                        dirty = true;
+                    }
+                    if (kv.Value.Count == 0)
+                    {
+                        emptyKeys.Add(kv.Key);
+                    }
+                }
+                for (int i = 0; i < emptyKeys.Count; i++)
+                {
+                    if (_devices.Remove(emptyKeys[i]))
+                    {
+                        dirty = true;
+                    }
+                }
+
                 if (dirty)
                 {
                     SaveToDiskLocked();
@@ -112,30 +150,69 @@ namespace TrayBattery.Services
 
         public IList<BatterySample> GetRecentSamples(string deviceId)
         {
+            if (string.IsNullOrEmpty(deviceId)) return new List<BatterySample>();
+            return GetRecentSamplesForIds(new[] { deviceId });
+        }
+
+        public IList<BatterySample> GetRecentSamplesForIds(IEnumerable<string> deviceIds)
+        {
             var result = new List<BatterySample>();
-            if (string.IsNullOrEmpty(deviceId)) return result;
+            if (deviceIds == null) return result;
 
             long cutoffSec = ToUnixSeconds(DateTime.UtcNow) - RetentionSeconds;
+            var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             lock (_ioLock)
             {
-                List<BatterySample> list;
-                if (_devices.TryGetValue(deviceId, out list) && list != null)
+                foreach (string id in deviceIds)
                 {
-                    foreach (var s in list)
+                    if (string.IsNullOrEmpty(id) || !seenIds.Add(id)) continue;
+                    List<BatterySample> list;
+                    if (_devices.TryGetValue(id, out list) && list != null)
                     {
-                        if (s != null && s.UnixSeconds >= cutoffSec)
+                        foreach (var s in list)
                         {
-                            result.Add(s.Clone());
+                            if (s != null && s.UnixSeconds >= cutoffSec)
+                            {
+                                result.Add(s.Clone());
+                            }
                         }
                     }
                 }
+            }
+
+            if (seenIds.Count > 1 && result.Count > 1)
+            {
+                result.Sort((a, b) => a.UnixSeconds.CompareTo(b.UnixSeconds));
+                var deduped = new List<BatterySample>(result.Count);
+                for (int i = 0; i < result.Count; i++)
+                {
+                    if (deduped.Count > 0 && deduped[deduped.Count - 1].UnixSeconds == result[i].UnixSeconds)
+                    {
+                        deduped[deduped.Count - 1] = result[i];
+                    }
+                    else
+                    {
+                        deduped.Add(result[i]);
+                    }
+                }
+                if (deduped.Count > MaxSamplesPerDevice)
+                {
+                    deduped.RemoveRange(0, deduped.Count - MaxSamplesPerDevice);
+                }
+                return deduped;
             }
             return result;
         }
 
         public TimeSpan? EstimateRemainingTime(string deviceId, DeviceBatteryInfo currentDevice, DateTime utcNow)
         {
-            if (string.IsNullOrEmpty(deviceId) ||
+            if (string.IsNullOrEmpty(deviceId)) return null;
+            return EstimateRemainingTime(new[] { deviceId }, currentDevice, utcNow);
+        }
+
+        public TimeSpan? EstimateRemainingTime(IEnumerable<string> deviceIds, DeviceBatteryInfo currentDevice, DateTime utcNow)
+        {
+            if (deviceIds == null ||
                 currentDevice == null ||
                 currentDevice.IsSleeping ||
                 currentDevice.IsCharging ||
@@ -145,19 +222,26 @@ namespace TrayBattery.Services
                 return null;
             }
 
-            List<BatterySample> snapshot;
+            var snapshot = new List<BatterySample>();
+            var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             lock (_ioLock)
             {
-                List<BatterySample> list;
-                if (!_devices.TryGetValue(deviceId, out list) || list == null || list.Count < 2)
+                foreach (string id in deviceIds)
                 {
-                    return null;
+                    if (string.IsNullOrEmpty(id) || !seenIds.Add(id)) continue;
+                    List<BatterySample> list;
+                    if (!_devices.TryGetValue(id, out list) || list == null) continue;
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        if (list[i] != null) snapshot.Add(list[i].Clone());
+                    }
                 }
-                snapshot = new List<BatterySample>(list.Count);
-                for (int i = 0; i < list.Count; i++)
-                {
-                    if (list[i] != null) snapshot.Add(list[i].Clone());
-                }
+            }
+
+            if (snapshot.Count < 2) return null;
+            if (seenIds.Count > 1)
+            {
+                snapshot.Sort((a, b) => a.UnixSeconds.CompareTo(b.UnixSeconds));
             }
 
             return EstimateFromSamples(snapshot, currentDevice.BatteryPercent.Value, ToUnixSeconds(utcNow));
@@ -245,19 +329,27 @@ namespace TrayBattery.Services
         private Dictionary<string, List<BatterySample>> LoadFromDisk()
         {
             var dict = new Dictionary<string, List<BatterySample>>(StringComparer.OrdinalIgnoreCase);
+            _loadFailedIo = false;
+
+            if (!File.Exists(_historyPath))
+            {
+                return dict;
+            }
+
+            string json;
+            if (!TryReadTextWithRetry(_historyPath, out json))
+            {
+                _loadFailedIo = true;
+                return dict;
+            }
+
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return dict;
+            }
+
             try
             {
-                if (!File.Exists(_historyPath))
-                {
-                    return dict;
-                }
-
-                string json = File.ReadAllText(_historyPath, Encoding.UTF8);
-                if (string.IsNullOrWhiteSpace(json))
-                {
-                    return dict;
-                }
-
                 var serializer = new DataContractJsonSerializer(typeof(BatteryHistoryFile));
                 using (var ms = new MemoryStream(Encoding.UTF8.GetBytes(json)))
                 {
@@ -276,13 +368,77 @@ namespace TrayBattery.Services
             }
             catch
             {
-                // Corrupt or locked history file falls back cleanly to empty history
+                TryBackupCorruptFile(_historyPath);
             }
             return dict;
         }
 
+        private void TryMergeRecoveredDiskHistoryLocked()
+        {
+            if (!_loadFailedIo || !File.Exists(_historyPath)) return;
+
+            string json;
+            if (!TryReadTextWithRetry(_historyPath, out json))
+            {
+                return;
+            }
+
+            _loadFailedIo = false;
+            if (string.IsNullOrWhiteSpace(json)) return;
+
+            try
+            {
+                var serializer = new DataContractJsonSerializer(typeof(BatteryHistoryFile));
+                using (var ms = new MemoryStream(Encoding.UTF8.GetBytes(json)))
+                {
+                    var file = serializer.ReadObject(ms) as BatteryHistoryFile;
+                    if (file != null && file.Devices != null)
+                    {
+                        foreach (var kv in file.Devices)
+                        {
+                            if (string.IsNullOrEmpty(kv.Key) || kv.Value == null) continue;
+                            List<BatterySample> existing;
+                            if (!_devices.TryGetValue(kv.Key, out existing) || existing == null)
+                            {
+                                _devices[kv.Key] = new List<BatterySample>(kv.Value);
+                            }
+                            else
+                            {
+                                var merged = new List<BatterySample>(kv.Value.Count + existing.Count);
+                                merged.AddRange(kv.Value);
+                                merged.AddRange(existing);
+                                merged.RemoveAll(s => s == null);
+                                merged.Sort((a, b) => a.UnixSeconds.CompareTo(b.UnixSeconds));
+                                if (merged.Count > MaxSamplesPerDevice)
+                                {
+                                    merged.RemoveRange(0, merged.Count - MaxSamplesPerDevice);
+                                }
+                                _devices[kv.Key] = merged;
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                TryBackupCorruptFile(_historyPath);
+            }
+        }
+
         private void SaveToDiskLocked()
         {
+            if (_loadFailedIo && File.Exists(_historyPath))
+            {
+                TryMergeRecoveredDiskHistoryLocked();
+                if (_loadFailedIo)
+                {
+                    // Still unable to read existing history file; skip overwriting to prevent history wipe
+                    return;
+                }
+            }
+
+            string tmp = _historyPath + ".tmp";
+            bool replaced = false;
             try
             {
                 string dir = Path.GetDirectoryName(_historyPath);
@@ -300,7 +456,6 @@ namespace TrayBattery.Services
                 {
                     serializer.WriteObject(ms, file);
                     string json = Encoding.UTF8.GetString(ms.ToArray());
-                    string tmp = _historyPath + ".tmp";
                     File.WriteAllText(tmp, json, new UTF8Encoding(false));
                     if (File.Exists(_historyPath))
                     {
@@ -310,11 +465,63 @@ namespace TrayBattery.Services
                     {
                         File.Move(tmp, _historyPath);
                     }
+                    replaced = true;
                 }
             }
             catch
             {
                 // Ignore transient I/O errors; next poll will persist updated history
+            }
+            finally
+            {
+                if (!replaced)
+                {
+                    try
+                    {
+                        if (File.Exists(tmp)) File.Delete(tmp);
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+        }
+
+        private static bool TryReadTextWithRetry(string path, out string text)
+        {
+            text = null;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    text = File.ReadAllText(path, Encoding.UTF8);
+                    return true;
+                }
+                catch (IOException)
+                {
+                    if (attempt < 2) Thread.Sleep(80);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    if (attempt < 2) Thread.Sleep(80);
+                }
+            }
+            return false;
+        }
+
+        private static void TryBackupCorruptFile(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return;
+                string backupPath = path + ".corrupt." + DateTime.Now.ToString("yyyyMMddHHmmss");
+                if (!File.Exists(backupPath))
+                {
+                    File.Copy(path, backupPath, overwrite: false);
+                }
+            }
+            catch
+            {
             }
         }
     }

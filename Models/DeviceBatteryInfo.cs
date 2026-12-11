@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace TrayBattery.Models
 {
@@ -37,8 +38,27 @@ namespace TrayBattery.Models
         public bool IsCharging { get; set; }
         public bool IsSleeping { get; set; }
         public DateTime LastUpdated { get; set; }
+        public string ProviderKey { get; set; }
         public string ProviderName { get; set; }
         public string ExtraInfo { get; set; }
+        public List<string> AliasIds { get; set; }
+
+        public bool MatchesId(string targetId)
+        {
+            if (string.IsNullOrEmpty(targetId)) return false;
+            if (string.Equals(Id, targetId, StringComparison.OrdinalIgnoreCase)) return true;
+            if (AliasIds != null)
+            {
+                for (int i = 0; i < AliasIds.Count; i++)
+                {
+                    if (string.Equals(AliasIds[i], targetId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
 
         public DeviceBatteryInfo Clone()
         {
@@ -52,8 +72,10 @@ namespace TrayBattery.Models
                 IsCharging = IsCharging,
                 IsSleeping = IsSleeping,
                 LastUpdated = LastUpdated,
+                ProviderKey = ProviderKey,
                 ProviderName = ProviderName,
-                ExtraInfo = ExtraInfo
+                ExtraInfo = ExtraInfo,
+                AliasIds = AliasIds != null ? new List<string>(AliasIds) : null
             };
         }
 
@@ -126,37 +148,51 @@ namespace TrayBattery.Models
             }
 
             string lower = name.ToLowerInvariant();
-            if (lower.Contains("mouse") || lower.Contains("superlight") || lower.Contains("viper") ||
-                lower.Contains("deathadder") || lower.Contains("basilisk") || lower.Contains("master") ||
-                lower.Contains("anywhere") || lower.Contains("lift") || lower.Contains("g304") ||
-                lower.Contains("g305") || lower.Contains("g502") || lower.Contains("g703") ||
-                lower.Contains("g903") || lower.Contains("pro x") || lower.Contains("滑鼠"))
+
+            // 1. Explicit device-type keywords take precedence over ambiguous brand/series names (e.g. "PRO X Wireless Headset", "PRO X TKL Keyboard")
+            if (lower.Contains("keyboard") || lower.Contains("kbd") || lower.Contains("鍵盤"))
+            {
+                return DeviceCategory.Keyboard;
+            }
+            if (lower.Contains("headset") || lower.Contains("headphone") || lower.Contains("earbuds") ||
+                lower.Contains("airpods") || lower.Contains("buds") || lower.Contains("microphone") ||
+                lower.Contains("mic") || lower.Contains("audio") || lower.Contains("耳機") || lower.Contains("麥克風"))
+            {
+                return DeviceCategory.Headset;
+            }
+            if (lower.Contains("gamepad") || lower.Contains("controller") || lower.Contains("xbox") ||
+                lower.Contains("dualsense") || lower.Contains("dualshock") || lower.Contains("手把"))
+            {
+                return DeviceCategory.Gamepad;
+            }
+            if (lower.Contains("mouse") || lower.Contains("滑鼠"))
             {
                 return DeviceCategory.Mouse;
             }
 
-            if (lower.Contains("keyboard") || lower.Contains("keychron") || lower.Contains("kbd") ||
-                lower.Contains("g913") || lower.Contains("g915") || lower.Contains("k380") ||
-                lower.Contains("k780") || lower.Contains("mx keys") || lower.Contains("rs6") ||
-                lower.Contains("鍵盤"))
+            // 2. Known model-series keywords
+            if (lower.Contains("keychron") || lower.Contains("g913") || lower.Contains("g915") ||
+                lower.Contains("k380") || lower.Contains("k780") || lower.Contains("mx keys") ||
+                lower.Contains("rs6") || lower.Contains("blackwidow") || lower.Contains("deathstalker") ||
+                lower.Contains("azoth") || lower.Contains("falchion") || lower.Contains("tkl"))
             {
                 return DeviceCategory.Keyboard;
             }
 
-            if (lower.Contains("headset") || lower.Contains("headphone") || lower.Contains("earbuds") ||
-                lower.Contains("airpods") || lower.Contains("buds") || lower.Contains("wh-") ||
-                lower.Contains("wf-") || lower.Contains("qc") || lower.Contains("audio") ||
+            if (lower.Contains("wh-") || lower.Contains("wf-") || lower.Contains("qc") ||
                 lower.Contains("g733") || lower.Contains("g535") || lower.Contains("arctis") ||
-                lower.Contains("hyperx") || lower.Contains("cloud") || lower.Contains("microphone") ||
-                lower.Contains("mic") || lower.Contains("耳機"))
+                lower.Contains("hyperx") || lower.Contains("cloud"))
             {
                 return DeviceCategory.Headset;
             }
 
-            if (lower.Contains("xbox") || lower.Contains("dualsense") || lower.Contains("dualshock") ||
-                lower.Contains("controller") || lower.Contains("gamepad") || lower.Contains("手把"))
+            if (lower.Contains("superlight") || lower.Contains("superstrike") || lower.Contains("viper") ||
+                lower.Contains("deathadder") || lower.Contains("basilisk") || lower.Contains("master") ||
+                lower.Contains("anywhere") || lower.Contains("lift") || lower.Contains("g304") ||
+                lower.Contains("g305") || lower.Contains("g502") || lower.Contains("g703") ||
+                lower.Contains("g903") || lower.Contains("pro x"))
             {
-                return DeviceCategory.Gamepad;
+                return DeviceCategory.Mouse;
             }
 
             return DeviceCategory.Other;

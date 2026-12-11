@@ -31,6 +31,7 @@ namespace TrayBattery.UI
 
         private ToolStripMenuItem _multiIconMenuItem;
         private ToolStripMenuItem _autoStartMenuItem;
+        private bool _cleanedUp;
 
         public TrayApplicationContext(BatteryMonitorService monitor, ThemeService themeService)
         {
@@ -184,7 +185,7 @@ namespace TrayBattery.UI
                 return;
             }
 
-            _dashboardForm = new DashboardForm(_monitor, _themeService, OpenAddDevice, OpenSettings, OpenDiagnostics);
+            _dashboardForm = new DashboardForm(_monitor, _themeService, OpenAddDevice, OpenSettings, OpenDiagnostics, ExitThread);
             _dashboardForm.FormClosed += (s, e) => _dashboardForm = null;
             _dashboardForm.Show();
         }
@@ -253,6 +254,18 @@ namespace TrayBattery.UI
                         _flyoutForm.RefreshDevices();
                     }
                 }
+                if (_settingsForm != null && !_settingsForm.IsDisposed)
+                {
+                    _settingsForm.ApplyTheme();
+                }
+                if (_addDeviceForm != null && !_addDeviceForm.IsDisposed)
+                {
+                    _addDeviceForm.ApplyTheme();
+                }
+                if (_diagnosticsForm != null && !_diagnosticsForm.IsDisposed)
+                {
+                    _diagnosticsForm.ApplyTheme();
+                }
             });
         }
 
@@ -291,12 +304,18 @@ namespace TrayBattery.UI
 
         private void RunOnUiThread(Action action)
         {
-            if (_uiInvoker.IsDisposed) return;
+            if (_cleanedUp || _uiInvoker.IsDisposed) return;
+            Action guarded = () =>
+            {
+                if (_cleanedUp || _uiInvoker.IsDisposed) return;
+                action();
+            };
+
             if (_uiInvoker.InvokeRequired)
             {
                 try
                 {
-                    _uiInvoker.BeginInvoke(action);
+                    _uiInvoker.BeginInvoke(guarded);
                 }
                 catch
                 {
@@ -304,7 +323,7 @@ namespace TrayBattery.UI
             }
             else
             {
-                action();
+                guarded();
             }
         }
 
@@ -387,8 +406,7 @@ namespace TrayBattery.UI
 
             if (!string.IsNullOrEmpty(config.PinnedDeviceId))
             {
-                var pinned = visibleDevices.FirstOrDefault(d =>
-                    string.Equals(d.Id, config.PinnedDeviceId, StringComparison.OrdinalIgnoreCase));
+                var pinned = visibleDevices.FirstOrDefault(d => d.MatchesId(config.PinnedDeviceId));
                 if (pinned != null) return pinned;
             }
 
@@ -487,8 +505,11 @@ namespace TrayBattery.UI
             ni.Dispose();
         }
 
-        protected override void ExitThreadCore()
+        private void CleanupResources()
         {
+            if (_cleanedUp) return;
+            _cleanedUp = true;
+
             _monitor.DevicesUpdated -= OnDevicesUpdated;
             _monitor.LowBatteryTriggered -= OnLowBatteryTriggered;
             _themeService.ThemeChanged -= OnThemeChanged;
@@ -511,8 +532,21 @@ namespace TrayBattery.UI
             _diagnosticsForm?.Dispose();
             _contextMenu?.Dispose();
             _uiInvoker?.Dispose();
+        }
 
+        protected override void ExitThreadCore()
+        {
+            CleanupResources();
             base.ExitThreadCore();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                CleanupResources();
+            }
+            base.Dispose(disposing);
         }
 
         private sealed class DeviceChangeWindow : NativeWindow, IDisposable
@@ -562,7 +596,7 @@ namespace TrayBattery.UI
             {
                 if (m.Msg == Win32Native.WM_DEVICECHANGE)
                 {
-                    int wParam = m.WParam.ToInt32();
+                    long wParam = m.WParam.ToInt64();
                     if (wParam == Win32Native.DBT_DEVICEARRIVAL || wParam == Win32Native.DBT_DEVICEREMOVECOMPLETE)
                     {
                         _onDeviceChanged?.Invoke();

@@ -323,7 +323,7 @@ namespace TrayBattery.Native
             SafeFileHandle hFile,
             IntPtr lpBuffer,
             uint nNumberOfBytesToRead,
-            out uint lpNumberOfBytesRead,
+            IntPtr lpNumberOfBytesRead,
             IntPtr lpOverlapped);
 
         [DllImport("kernel32.dll", SetLastError = true)]
@@ -332,7 +332,7 @@ namespace TrayBattery.Native
             SafeFileHandle hFile,
             IntPtr lpBuffer,
             uint nNumberOfBytesToWrite,
-            out uint lpNumberOfBytesWritten,
+            IntPtr lpNumberOfBytesWritten,
             IntPtr lpOverlapped);
 
         [DllImport("kernel32.dll", SetLastError = true)]

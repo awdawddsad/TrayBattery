@@ -82,45 +82,45 @@ namespace TrayBattery.Providers
             IntPtr hEvent = Win32Native.CreateEvent(IntPtr.Zero, true, false, null);
             if (hEvent == IntPtr.Zero) return false;
 
-            GCHandle bufPin = GCHandle.Alloc(buffer, GCHandleType.Pinned);
-            IntPtr overlappedPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Win32Native.OVERLAPPED)));
+            GCHandle bufPin = default(GCHandle);
+            IntPtr overlappedPtr = IntPtr.Zero;
             try
             {
+                bufPin = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+                overlappedPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Win32Native.OVERLAPPED)));
                 var overlapped = new Win32Native.OVERLAPPED { hEvent = hEvent };
                 Marshal.StructureToPtr(overlapped, overlappedPtr, false);
 
                 IntPtr bufAddr = bufPin.AddrOfPinnedObject();
                 bool ok = isWrite
-                    ? Win32Native.WriteFile(handle, bufAddr, (uint)buffer.Length, out bytesTransferred, overlappedPtr)
-                    : Win32Native.ReadFile(handle, bufAddr, (uint)buffer.Length, out bytesTransferred, overlappedPtr);
+                    ? Win32Native.WriteFile(handle, bufAddr, (uint)buffer.Length, IntPtr.Zero, overlappedPtr)
+                    : Win32Native.ReadFile(handle, bufAddr, (uint)buffer.Length, IntPtr.Zero, overlappedPtr);
 
-                if (!ok)
+                if (ok)
                 {
-                    int err = Marshal.GetLastWin32Error();
-                    if (err != Win32Native.ERROR_IO_PENDING)
-                    {
-                        return false;
-                    }
-
-                    uint wait = Win32Native.WaitForSingleObject(hEvent, (uint)Math.Max(1, timeoutMs));
-                    if (wait != Win32Native.WAIT_OBJECT_0)
-                    {
-                        Win32Native.CancelIoEx(handle, overlappedPtr);
-                        uint ignored;
-                        Win32Native.GetOverlappedResult(handle, overlappedPtr, out ignored, true);
-                        return false;
-                    }
-
-                    if (!Win32Native.GetOverlappedResult(handle, overlappedPtr, out bytesTransferred, false))
-                    {
-                        return false;
-                    }
+                    return Win32Native.GetOverlappedResult(handle, overlappedPtr, out bytesTransferred, false);
                 }
-                return true;
+
+                int err = Marshal.GetLastWin32Error();
+                if (err != Win32Native.ERROR_IO_PENDING)
+                {
+                    return false;
+                }
+
+                uint wait = Win32Native.WaitForSingleObject(hEvent, (uint)Math.Max(1, timeoutMs));
+                if (wait != Win32Native.WAIT_OBJECT_0)
+                {
+                    Win32Native.CancelIoEx(handle, overlappedPtr);
+                    uint ignored;
+                    Win32Native.GetOverlappedResult(handle, overlappedPtr, out ignored, true);
+                    return false;
+                }
+
+                return Win32Native.GetOverlappedResult(handle, overlappedPtr, out bytesTransferred, false);
             }
             finally
             {
-                Marshal.FreeHGlobal(overlappedPtr);
+                if (overlappedPtr != IntPtr.Zero) Marshal.FreeHGlobal(overlappedPtr);
                 if (bufPin.IsAllocated) bufPin.Free();
                 Win32Native.CloseHandle(hEvent);
             }

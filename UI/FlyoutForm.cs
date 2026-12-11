@@ -46,7 +46,9 @@ namespace TrayBattery.UI
         private int _animStartY;
         private int _animTargetY;
         private float _shimmerPhase;
-        private bool _suppressDeactivate;
+        private bool _isMenuOpen;
+        private bool _isInlineRenaming;
+        private bool ShouldSuppressDeactivate => _isMenuOpen || _isInlineRenaming;
         public DateTime LastDeactivatedUtc { get; private set; } = DateTime.MinValue;
 
         public FlyoutForm(
@@ -84,8 +86,8 @@ namespace TrayBattery.UI
             ShowInTaskbar = false;
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
-            Width = 342;
-            Height = 180;
+            Width = S(342);
+            Height = S(180);
             DoubleBuffered = true;
             Font = _baseFont;
             KeyPreview = true;
@@ -95,6 +97,40 @@ namespace TrayBattery.UI
             RefreshDevices();
         }
 
+        private int S(int px)
+        {
+            return UiDrawingHelper.ScalePx(px, UiDrawingHelper.GetDpiScale(this));
+        }
+
+        protected override void OnDpiChanged(DpiChangedEventArgs e)
+        {
+            base.OnDpiChanged(e);
+            ApplyDpiLayoutMetrics();
+            _rowControls.Clear();
+            RefreshDevices();
+        }
+
+        private void ApplyDpiLayoutMetrics()
+        {
+            Width = S(342);
+            if (_headerPanel != null)
+            {
+                _headerPanel.Height = S(46);
+                _titleLabel.Location = new Point(S(18), S(13));
+                Size btnSize = new Size(S(30), S(28));
+                _addButton.Size = btnSize;
+                _expandButton.Size = btnSize;
+                _moreButton.Size = btnSize;
+                _addButton.Location = new Point(Width - S(110), S(9));
+                _expandButton.Location = new Point(Width - S(76), S(9));
+                _moreButton.Location = new Point(Width - S(42), S(9));
+            }
+            if (_contentPanel != null)
+            {
+                _contentPanel.Padding = new Padding(S(10), 0, S(10), S(12));
+            }
+        }
+
         private void BuildLayout()
         {
             Padding = new Padding(1, 3, 1, 1);
@@ -102,7 +138,7 @@ namespace TrayBattery.UI
             _headerPanel = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 46
+                Height = S(46)
             };
 
             _titleLabel = new Label
@@ -110,13 +146,13 @@ namespace TrayBattery.UI
                 Text = _monitor.IsDemoMode ? "外設電量（示範）" : "外設電量",
                 AutoSize = true,
                 Font = _titleFont,
-                Location = new Point(18, 13)
+                Location = new Point(S(18), S(13))
             };
 
             _addButton = new HeaderIconButton(HeaderIconButton.IconKind.Add)
             {
-                Location = new Point(Width - 110, 9),
-                Size = new Size(30, 28)
+                Location = new Point(Width - S(110), S(9)),
+                Size = new Size(S(30), S(28))
             };
             _toolTip.SetToolTip(_addButton, "添加 USB 設備");
             _addButton.Click += (s, e) =>
@@ -127,8 +163,8 @@ namespace TrayBattery.UI
 
             _expandButton = new HeaderIconButton(HeaderIconButton.IconKind.Expand)
             {
-                Location = new Point(Width - 76, 9),
-                Size = new Size(30, 28)
+                Location = new Point(Width - S(76), S(9)),
+                Size = new Size(S(30), S(28))
             };
             _toolTip.SetToolTip(_expandButton, "展開主頁面");
             _expandButton.Click += (s, e) =>
@@ -139,8 +175,8 @@ namespace TrayBattery.UI
 
             _moreButton = new HeaderIconButton(HeaderIconButton.IconKind.More)
             {
-                Location = new Point(Width - 42, 9),
-                Size = new Size(30, 28)
+                Location = new Point(Width - S(42), S(9)),
+                Size = new Size(S(30), S(28))
             };
             _toolTip.SetToolTip(_moreButton, "更多選項");
             _moreButton.Click += (s, e) => ShowMoreMenu();
@@ -154,7 +190,7 @@ namespace TrayBattery.UI
             {
                 Dock = DockStyle.Fill,
                 AutoScroll = true,
-                Padding = new Padding(10, 0, 10, 12)
+                Padding = new Padding(S(10), 0, S(10), S(12))
             };
 
             Controls.Add(_contentPanel);
@@ -223,12 +259,12 @@ namespace TrayBattery.UI
 
                 _moreMenu.Opening += (s, e) =>
                 {
-                    _suppressDeactivate = true;
+                    _isMenuOpen = true;
                     autoStartItem.Checked = AutoStartService.IsEnabled();
                 };
                 _moreMenu.Closed += (s, e) =>
                 {
-                    _suppressDeactivate = false;
+                    _isMenuOpen = false;
                 };
             }
 
@@ -353,7 +389,7 @@ namespace TrayBattery.UI
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
-            if (!_suppressDeactivate && Visible)
+            if (!ShouldSuppressDeactivate && Visible)
             {
                 _animTimer.Stop();
                 _shimmerTimer.Stop();
@@ -446,9 +482,16 @@ namespace TrayBattery.UI
 
         public void RefreshDevices()
         {
+            if (IsDisposed) return;
             if (InvokeRequired)
             {
-                BeginInvoke((Action)RefreshDevices);
+                try
+                {
+                    BeginInvoke((Action)RefreshDevices);
+                }
+                catch
+                {
+                }
                 return;
             }
 
@@ -482,6 +525,7 @@ namespace TrayBattery.UI
                 return;
             }
 
+            _isInlineRenaming = false;
             _contentPanel.SuspendLayout();
             _rowControls.Clear();
             while (_contentPanel.Controls.Count > 0)
@@ -495,30 +539,30 @@ namespace TrayBattery.UI
             {
                 var emptyPanel = CreateEmptyStatePanel(palette);
                 _contentPanel.Controls.Add(emptyPanel);
-                Height = 192;
+                Height = S(192);
             }
             else
             {
-                int rowHeight = 58;
-                int y = 2;
-                int rowWidth = Width - 22;
+                int rowHeight = S(58);
+                int y = S(2);
+                int rowWidth = Width - S(22);
 
                 foreach (var dev in visibleDevices)
                 {
                     DeviceRowControl row = CreateDeviceRow(dev, config, rowWidth, rowHeight, palette);
-                    row.Location = new Point(10, y);
+                    row.Location = new Point(S(10), y);
                     _rowControls.Add(row);
                     _contentPanel.Controls.Add(row);
-                    y += rowHeight + 2;
+                    y += rowHeight + S(2);
                 }
 
-                int desiredHeight = Math.Min(430, Math.Max(120, 48 + y + 10));
+                int desiredHeight = Math.Min(S(430), Math.Max(S(120), S(48) + y + S(10)));
                 Height = desiredHeight;
-                if (y > Height - 54)
+                if (y > Height - S(54))
                 {
                     foreach (Control c in _contentPanel.Controls)
                     {
-                        c.Width = Width - 38;
+                        c.Width = Width - S(38);
                     }
                 }
             }
@@ -547,18 +591,18 @@ namespace TrayBattery.UI
         {
             var panel = new Panel
             {
-                Width = Width - 24,
-                Height = 126,
-                Location = new Point(11, 4),
+                Width = Width - S(24),
+                Height = S(126),
+                Location = new Point(S(11), S(4)),
                 BackColor = palette.WindowBackground
             };
 
             var msg = new Label
             {
                 Text = "尚未偵測到回報電量的外設。\r\n請確認藍牙外設已連線或滑鼠未休眠。",
-                Location = new Point(8, 12),
-                Width = panel.Width - 16,
-                Height = 46,
+                Location = new Point(S(8), S(12)),
+                Width = panel.Width - S(16),
+                Height = S(46),
                 ForeColor = palette.SecondaryText,
                 Font = _emptyMsgFont
             };
@@ -566,9 +610,9 @@ namespace TrayBattery.UI
             var addBtn = new Button
             {
                 Text = "添加 USB 設備",
-                Location = new Point(8, 70),
-                Width = 132,
-                Height = 30,
+                Location = new Point(S(8), S(70)),
+                Width = S(132),
+                Height = S(30),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = palette.AccentColor,
                 ForeColor = Color.White,
@@ -584,9 +628,9 @@ namespace TrayBattery.UI
             var diagBtn = new Button
             {
                 Text = "裝置診斷資訊",
-                Location = new Point(148, 70),
-                Width = 132,
-                Height = 30,
+                Location = new Point(S(148), S(70)),
+                Width = S(132),
+                Height = S(30),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = palette.ButtonBackground,
                 ForeColor = palette.PrimaryText,
@@ -636,12 +680,25 @@ namespace TrayBattery.UI
             renameItem.Click += (s, e) => BeginInlineRenameOnRow(row);
 
             var hideItem = new ToolStripMenuItem("隱藏此裝置");
-            hideItem.Click += (s, e) => _monitor.UpdateSettings(cfg => cfg.SetHidden(row.DeviceId, true));
+            hideItem.Click += (s, e) => _monitor.UpdateSettings(cfg =>
+            {
+                cfg.SetHidden(row.DeviceId, true);
+                if (row.CurrentDevice?.AliasIds != null)
+                {
+                    for (int i = 0; i < row.CurrentDevice.AliasIds.Count; i++)
+                    {
+                        cfg.SetHidden(row.CurrentDevice.AliasIds[i], true);
+                    }
+                }
+            });
 
             var pinItem = new ToolStripMenuItem("釘選為主顯示裝置");
             pinItem.Click += (s, e) =>
             {
-                bool currentlyPinned = string.Equals(_monitor.GetConfigSnapshot().PinnedDeviceId, row.DeviceId, StringComparison.OrdinalIgnoreCase);
+                string pinnedId = _monitor.GetConfigSnapshot().PinnedDeviceId;
+                bool currentlyPinned = row.CurrentDevice != null
+                    ? row.CurrentDevice.MatchesId(pinnedId)
+                    : string.Equals(pinnedId, row.DeviceId, StringComparison.OrdinalIgnoreCase);
                 _monitor.UpdateSettings(cfg => cfg.PinnedDeviceId = currentlyPinned ? string.Empty : row.DeviceId);
             };
 
@@ -690,12 +747,15 @@ namespace TrayBattery.UI
 
             rowMenu.Opening += (s, e) =>
             {
-                _suppressDeactivate = true;
-                bool pinnedNow = string.Equals(_monitor.GetConfigSnapshot().PinnedDeviceId, row.DeviceId, StringComparison.OrdinalIgnoreCase);
+                _isMenuOpen = true;
+                string pinnedId = _monitor.GetConfigSnapshot().PinnedDeviceId;
+                bool pinnedNow = row.CurrentDevice != null
+                    ? row.CurrentDevice.MatchesId(pinnedId)
+                    : string.Equals(pinnedId, row.DeviceId, StringComparison.OrdinalIgnoreCase);
                 pinItem.Text = pinnedNow ? "取消釘選為主裝置" : "釘選為主顯示裝置";
                 ModernMenuRenderer.ApplyTo(rowMenu, GetActivePalette(), showImageMargin: false);
             };
-            rowMenu.Closed += (s, e) => { _suppressDeactivate = false; };
+            rowMenu.Closed += (s, e) => { _isMenuOpen = false; };
             row.ContextMenuStrip = rowMenu;
 
             return row;
@@ -704,15 +764,28 @@ namespace TrayBattery.UI
         private void BeginInlineRenameOnRow(DeviceRowControl row)
         {
             if (row == null || row.IsDisposed) return;
-            _suppressDeactivate = true;
+            _isInlineRenaming = true;
             row.BeginInlineRename(newName =>
             {
-                _suppressDeactivate = false;
+                _isInlineRenaming = false;
                 if (!string.IsNullOrWhiteSpace(newName))
                 {
                     string trimmed = newName.Trim();
                     string id = row.DeviceId;
-                    _monitor.UpdateSettings(cfg => cfg.CustomNames[id] = trimmed);
+                    List<string> aliases = row.CurrentDevice?.AliasIds != null
+                        ? new List<string>(row.CurrentDevice.AliasIds)
+                        : null;
+                    _monitor.UpdateSettings(cfg =>
+                    {
+                        cfg.CustomNames[id] = trimmed;
+                        if (aliases != null)
+                        {
+                            for (int i = 0; i < aliases.Count; i++)
+                            {
+                                cfg.CustomNames[aliases[i]] = trimmed;
+                            }
+                        }
+                    });
                 }
             });
         }
@@ -781,6 +854,7 @@ namespace TrayBattery.UI
             protected override void OnPaint(PaintEventArgs e)
             {
                 if (_palette == null) return;
+                float scale = UiDrawingHelper.GetDpiScale(this);
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
 
@@ -788,7 +862,7 @@ namespace TrayBattery.UI
                 {
                     using (var hoverBrush = new SolidBrush(_palette.CardHoverBackground))
                     {
-                        UiDrawingHelper.FillRoundedRect(g, hoverBrush, 0, 0, Width - 1, Height - 1, 6f);
+                        UiDrawingHelper.FillRoundedRect(g, hoverBrush, 0, 0, Width - 1, Height - 1, 6f * scale);
                     }
                 }
 
@@ -796,38 +870,39 @@ namespace TrayBattery.UI
                 Color iconColor = _hovered && Enabled ? _palette.PrimaryText : _palette.MutedText;
                 if (!Enabled) iconColor = _palette.ProgressTrack;
 
-                using (var pen = new Pen(iconColor, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                using (var pen = new Pen(iconColor, 1.5f * scale) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                 using (var dotBrush = new SolidBrush(iconColor))
                 {
                     if (_kind == IconKind.Add)
                     {
                         float cx = Width / 2f;
                         float cy = Height / 2f;
-                        float r = 5.2f;
+                        float r = 5.2f * scale;
                         g.DrawLine(pen, cx - r, cy, cx + r, cy);
                         g.DrawLine(pen, cx, cy - r, cx, cy + r);
                     }
                     else if (_kind == IconKind.Expand)
                     {
-                        float x = 8.5f;
-                        float y = 7.5f;
-                        float s = 12.5f;
-                        g.DrawLine(pen, x + 5f, y, x, y);
+                        float x = 8.5f * scale;
+                        float y = 7.5f * scale;
+                        float s = 12.5f * scale;
+                        g.DrawLine(pen, x + 5f * scale, y, x, y);
                         g.DrawLine(pen, x, y, x, y + s);
                         g.DrawLine(pen, x, y + s, x + s, y + s);
-                        g.DrawLine(pen, x + s, y + s, x + s, y + 7.5f);
+                        g.DrawLine(pen, x + s, y + s, x + s, y + 7.5f * scale);
 
-                        g.DrawLine(pen, x + 5.5f, y + 7f, x + s, y);
-                        g.DrawLine(pen, x + s - 4.2f, y, x + s, y);
-                        g.DrawLine(pen, x + s, y, x + s, y + 4.2f);
+                        g.DrawLine(pen, x + 5.5f * scale, y + 7f * scale, x + s, y);
+                        g.DrawLine(pen, x + s - 4.2f * scale, y, x + s, y);
+                        g.DrawLine(pen, x + s, y, x + s, y + 4.2f * scale);
                     }
                     else
                     {
-                        float cy = Height / 2f - 1.5f;
+                        float cy = Height / 2f - 1.5f * scale;
                         float cx = Width / 2f;
-                        g.FillEllipse(dotBrush, cx - 6.5f, cy, 3f, 3f);
-                        g.FillEllipse(dotBrush, cx - 1.5f, cy, 3f, 3f);
-                        g.FillEllipse(dotBrush, cx + 3.5f, cy, 3f, 3f);
+                        float d = 3f * scale;
+                        g.FillEllipse(dotBrush, cx - 6.5f * scale, cy, d, d);
+                        g.FillEllipse(dotBrush, cx - 1.5f * scale, cy, d, d);
+                        g.FillEllipse(dotBrush, cx + 3.5f * scale, cy, d, d);
                     }
                 }
             }
@@ -888,10 +963,15 @@ namespace TrayBattery.UI
             public void BeginInlineRename(Action<string> onFinish)
             {
                 _onInlineFinish = onFinish;
-                int maxW = Math.Max(80, Width - 110);
+                float scale = UiDrawingHelper.GetDpiScale(this);
+                int maxW = Math.Max(UiDrawingHelper.ScalePx(80, scale), Width - UiDrawingHelper.ScalePx(110, scale));
                 _inlineEditBox.BackColor = _palette.CardBackground;
                 _inlineEditBox.ForeColor = _palette.PrimaryText;
-                _inlineEditBox.Bounds = new Rectangle(44, 11, maxW, 20);
+                _inlineEditBox.Bounds = new Rectangle(
+                    UiDrawingHelper.ScalePx(44, scale),
+                    UiDrawingHelper.ScalePx(11, scale),
+                    maxW,
+                    UiDrawingHelper.ScalePx(20, scale));
                 _inlineEditBox.Text = _displayName ?? string.Empty;
                 _inlineEditBox.Visible = true;
                 _inlineEditBox.Focus();
@@ -952,6 +1032,12 @@ namespace TrayBattery.UI
             {
                 if (disposing)
                 {
+                    if (_onInlineFinish != null)
+                    {
+                        Action<string> cb = _onInlineFinish;
+                        _onInlineFinish = null;
+                        cb(null);
+                    }
                     ContextMenuStrip menu = ContextMenuStrip;
                     ContextMenuStrip = null;
                     menu?.Dispose();
@@ -975,6 +1061,7 @@ namespace TrayBattery.UI
 
             protected override void OnPaint(PaintEventArgs e)
             {
+                float scale = UiDrawingHelper.GetDpiScale(this);
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
@@ -983,7 +1070,7 @@ namespace TrayBattery.UI
                 {
                     using (var hoverBrush = new SolidBrush(_palette.CardHoverBackground))
                     {
-                        UiDrawingHelper.FillRoundedRect(g, hoverBrush, 0, 0, Width - 1, Height - 1, 8f);
+                        UiDrawingHelper.FillRoundedRect(g, hoverBrush, 0, 0, Width - 1, Height - 1, 8f * scale);
                     }
                 }
 
@@ -1012,22 +1099,29 @@ namespace TrayBattery.UI
                     barColor = _palette.ChargingColor;
                 }
 
+                GraphicsState glyphState = g.Save();
+                if (Math.Abs(scale - 1f) > 0.01f) g.ScaleTransform(scale, scale);
                 DrawDeviceGlyph(g, isUsb, isCharging, isCharging ? _palette.ChargingColor : (isSleeping ? _palette.MutedText : _palette.SecondaryText));
+                g.Restore(glyphState);
 
                 string pctText = _device.BatteryPercent.HasValue
                     ? _device.BatteryPercent.Value + "%"
                     : (isSleeping ? "離線" : "已連線");
-                int pctWidth = _device.BatteryPercent.HasValue ? 52 : 58;
+                int pctWidth = UiDrawingHelper.ScalePx(_device.BatteryPercent.HasValue ? 52 : 58, scale);
                 Font statusFont = _device.BatteryPercent.HasValue ? _pctFont : _ageFont;
-                var pctRect = new Rectangle(Width - pctWidth - 8, 9, pctWidth, 24);
+                var pctRect = new Rectangle(
+                    Width - pctWidth - UiDrawingHelper.ScalePx(8, scale),
+                    UiDrawingHelper.ScalePx(9, scale),
+                    pctWidth,
+                    UiDrawingHelper.ScalePx(24, scale));
                 using (var pctBrush = new SolidBrush(textColor))
                 using (var pctFormat = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
                 {
                     g.DrawString(pctText, statusFont, pctBrush, pctRect, pctFormat);
                 }
 
-                int nameX = 44;
-                int maxNameRight = Width - pctWidth - 14;
+                int nameX = UiDrawingHelper.ScalePx(44, scale);
+                int maxNameRight = Width - pctWidth - UiDrawingHelper.ScalePx(14, scale);
                 using (var nameBrush = new SolidBrush(textColor))
                 using (var ageBrush = new SolidBrush(_palette.MutedText))
                 {
@@ -1035,11 +1129,11 @@ namespace TrayBattery.UI
                     if (!string.IsNullOrEmpty(_sleepingAge))
                     {
                         SizeF ageSize = g.MeasureString(_sleepingAge, _ageFont);
-                        ageWidth = (int)Math.Ceiling(ageSize.Width) + 6;
+                        ageWidth = (int)Math.Ceiling(ageSize.Width) + UiDrawingHelper.ScalePx(6, scale);
                     }
 
-                    int availableNameW = Math.Max(40, maxNameRight - nameX - ageWidth);
-                    var nameRect = new RectangleF(nameX, 9, availableNameW, 24);
+                    int availableNameW = Math.Max(UiDrawingHelper.ScalePx(40, scale), maxNameRight - nameX - ageWidth);
+                    var nameRect = new RectangleF(nameX, 9f * scale, availableNameW, 24f * scale);
                     using (var nameFormat = new StringFormat
                     {
                         Alignment = StringAlignment.Near,
@@ -1052,17 +1146,17 @@ namespace TrayBattery.UI
                         if (!string.IsNullOrEmpty(_sleepingAge))
                         {
                             SizeF measuredName = g.MeasureString(_displayName, _nameFont, availableNameW, nameFormat);
-                            float ageX = nameX + Math.Min(availableNameW, measuredName.Width) + 4;
-                            var ageRect = new RectangleF(ageX, 10, maxNameRight - ageX, 22);
+                            float ageX = nameX + Math.Min(availableNameW, measuredName.Width) + 4f * scale;
+                            var ageRect = new RectangleF(ageX, 10f * scale, Math.Max(0f, maxNameRight - ageX), 22f * scale);
                             g.DrawString(_sleepingAge, _ageFont, ageBrush, ageRect, nameFormat);
                         }
                     }
                 }
 
-                float barX = 44f;
-                float barY = 39f;
-                float barW = Width - barX - 10f;
-                float barH = 5f;
+                float barX = 44f * scale;
+                float barY = 39f * scale;
+                float barW = Width - barX - 10f * scale;
+                float barH = 5f * scale;
 
                 using (var trackBrush = new SolidBrush(_palette.ProgressTrack))
                 {

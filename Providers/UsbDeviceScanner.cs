@@ -41,8 +41,7 @@ namespace TrayBattery.Providers
                     foreach (var hid in hidEntries)
                     {
                         if (hid.VendorId != LogitechVendorId &&
-                            hid.FeatureReportLength > 0 &&
-                            hid.NumberFeatureValueCaps > 0)
+                            StandardHidBatteryProvider.HasStandardBatteryFeatureCap(hid))
                         {
                             hidBatterySet.Add(((uint)hid.VendorId << 16) | hid.ProductId);
                         }

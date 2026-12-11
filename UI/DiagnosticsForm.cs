@@ -31,6 +31,7 @@ namespace TrayBattery.UI
             _monitor = monitor;
             _themeService = themeService;
 
+            SuspendLayout();
             _baseFont = new Font("Microsoft JhengHei UI", 9.5f);
             Text = "TrayBattery 裝置診斷資訊";
             Width = 760;
@@ -41,6 +42,9 @@ namespace TrayBattery.UI
             UiDrawingHelper.ApplyAppIcon(this);
 
             BuildLayout();
+            UiDrawingHelper.EnableDpiScaling(this);
+            ResumeLayout(false);
+            PerformLayout();
             ApplyTheme();
             RunScanAsync();
         }
@@ -142,7 +146,7 @@ namespace TrayBattery.UI
             CancelButton = _closeBtn;
         }
 
-        private void ApplyTheme()
+        public void ApplyTheme()
         {
             ThemePalette palette = _themeService.GetFlyoutPalette(_monitor.GetConfigSnapshot().FlyoutTheme);
             BackColor = palette.WindowBackground;
@@ -158,6 +162,7 @@ namespace TrayBattery.UI
             }
 
             UiDrawingHelper.ApplyDwmDarkAndCorners(Handle, palette.IsDarkApp, roundedCorners: false);
+            Invalidate(true);
         }
 
         private void RunScanAsync()
@@ -168,42 +173,51 @@ namespace TrayBattery.UI
 
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                List<DiagnosticDeviceEntry> entries = _monitor.CollectAllDiagnostics();
-                AppConfig cfg = _monitor.GetConfigSnapshot();
-                string rulesPath = CustomHidRuleProvider.GetDefaultRulesPath();
-                int ruleCount = new CustomHidRuleProvider(rulesPath).GetLoadedRuleCount();
-
-                var sb = new StringBuilder();
-                sb.AppendLine("TrayBattery 裝置診斷報告 (" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + ")");
-                sb.AppendFormat("品牌協定狀態: 羅技={0} | Razer={1} | Sony={2} | 電競耳機={3} | ROG/2.4G={4} | JSON規則={5} ({6} 條)",
-                    cfg.IsProviderEnabled("logitech") ? "開" : "關",
-                    cfg.IsProviderEnabled("razer") ? "開" : "關",
-                    cfg.IsProviderEnabled("sony") ? "開" : "關",
-                    cfg.IsProviderEnabled("headset") ? "開" : "關",
-                    cfg.IsProviderEnabled("vendor_wireless") ? "開" : "關",
-                    cfg.IsProviderEnabled("custom_hid") ? "開" : "關",
-                    ruleCount).AppendLine();
-                sb.AppendLine("自訂規則路徑: " + rulesPath);
-                sb.AppendLine(new string('=', 88));
-
-                if (entries.Count == 0)
+                string report;
+                try
                 {
-                    sb.AppendLine("未偵測到任何藍牙或 USB HID 裝置。");
-                }
-                else
-                {
-                    foreach (var item in entries)
+                    List<DiagnosticDeviceEntry> entries = _monitor.CollectAllDiagnostics();
+                    AppConfig cfg = _monitor.GetConfigSnapshot();
+                    string rulesPath = CustomHidRuleProvider.GetDefaultRulesPath();
+                    int ruleCount = new CustomHidRuleProvider(rulesPath).GetLoadedRuleCount();
+
+                    var sb = new StringBuilder();
+                    sb.AppendLine("TrayBattery 裝置診斷報告 (" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + ")");
+                    sb.AppendFormat("品牌協定狀態: 羅技={0} | Razer={1} | Sony={2} | 電競耳機={3} | ROG/2.4G={4} | JSON規則={5} ({6} 條)",
+                        cfg.IsProviderEnabled("logitech") ? "開" : "關",
+                        cfg.IsProviderEnabled("razer") ? "開" : "關",
+                        cfg.IsProviderEnabled("sony") ? "開" : "關",
+                        cfg.IsProviderEnabled("headset") ? "開" : "關",
+                        cfg.IsProviderEnabled("vendor_wireless") ? "開" : "關",
+                        cfg.IsProviderEnabled("custom_hid") ? "開" : "關",
+                        ruleCount).AppendLine();
+                    sb.AppendLine("自訂規則路徑: " + rulesPath);
+                    sb.AppendLine(new string('=', 88));
+
+                    if (entries.Count == 0)
                     {
-                        sb.AppendFormat("[{0}] {1}", item.Source, item.Name).AppendLine();
-                        sb.AppendFormat("    VID={0}  PID={1}  UsagePage={2}  Usage={3}",
-                            item.VendorId, item.ProductId, item.UsagePage, item.Usage).AppendLine();
-                        sb.AppendFormat("    電量狀態: {0} | 細節: {1}",
-                            item.BatteryNote, item.Details).AppendLine();
-                        sb.AppendLine();
+                        sb.AppendLine("未偵測到任何藍牙或 USB HID 裝置。");
                     }
+                    else
+                    {
+                        foreach (var item in entries)
+                        {
+                            sb.AppendFormat("[{0}] {1}", item.Source, item.Name).AppendLine();
+                            sb.AppendFormat("    VID={0}  PID={1}  UsagePage={2}  Usage={3}",
+                                item.VendorId, item.ProductId, item.UsagePage, item.Usage).AppendLine();
+                            sb.AppendFormat("    電量狀態: {0} | 細節: {1}",
+                                item.BatteryNote, item.Details).AppendLine();
+                            sb.AppendLine();
+                        }
+                    }
+
+                    report = sb.ToString();
+                }
+                catch (Exception ex)
+                {
+                    report = "掃描裝置診斷資訊時發生錯誤：" + ex.Message;
                 }
 
-                string report = sb.ToString();
                 if (!IsDisposed && IsHandleCreated)
                 {
                     try

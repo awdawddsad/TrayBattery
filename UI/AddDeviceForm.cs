@@ -43,6 +43,7 @@ namespace TrayBattery.UI
             _monitor = monitor;
             _themeService = themeService;
 
+            SuspendLayout();
             _baseFont = new Font("Microsoft JhengHei UI", 9.5f);
             Text = "添加電腦 USB 設備";
             Width = 680;
@@ -53,6 +54,10 @@ namespace TrayBattery.UI
             UiDrawingHelper.ApplyAppIcon(this);
 
             BuildLayout();
+            UiDrawingHelper.EnableDpiScaling(this);
+            ResumeLayout(false);
+            PerformLayout();
+            UiDrawingHelper.ScaleListViewColumns(_usbListView, UiDrawingHelper.GetDpiScale(this));
             ApplyTheme();
             RunScanAsync();
         }
@@ -195,7 +200,7 @@ namespace TrayBattery.UI
             CancelButton = _closeBtn;
         }
 
-        private void ApplyTheme()
+        public void ApplyTheme()
         {
             _activePalette = _themeService.GetFlyoutPalette(_monitor.GetConfigSnapshot().FlyoutTheme);
             ThemePalette palette = _activePalette;
@@ -223,6 +228,8 @@ namespace TrayBattery.UI
             _closeBtn.ForeColor = palette.PrimaryText;
 
             UiDrawingHelper.ApplyDwmDarkAndCorners(Handle, palette.IsDarkApp, roundedCorners: false);
+            _usbListView?.Invalidate();
+            Invalidate(true);
         }
 
         protected override void Dispose(bool disposing)

@@ -10,7 +10,6 @@ $IssPath      = Join-Path $InstallerDir 'TrayBattery.iss'
 $ReadmePath   = Join-Path $InstallerDir 'README.txt'
 $ReleaseExe   = Join-Path $ProjectDir 'bin\Release\TrayBattery.exe'
 $DistDir      = Join-Path $ProjectDir 'dist'
-$AppVersion   = '1.1.0'
 
 function Find-MSBuild {
     $candidates = @(
@@ -63,6 +62,10 @@ if (-not (Test-Path $ReleaseExe)) {
     throw "找不到建置產物：$ReleaseExe"
 }
 
+$verInfo = (Get-Item $ReleaseExe).VersionInfo
+$AppVersion = "$($verInfo.FileMajorPart).$($verInfo.FileMinorPart).$($verInfo.FileBuildPart)"
+Write-Host "[Info] 偵測組件版本：v$AppVersion" -ForegroundColor Gray
+
 New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
 
 # 產生免安裝版 ZIP（方便直接壓縮分享）
@@ -84,7 +87,7 @@ try {
 $iscc = Find-InnoSetup
 if ($iscc) {
     Write-Host "[3/3] 正在使用 Inno Setup 編譯安裝程式..." -ForegroundColor Cyan
-    & $iscc $IssPath
+    & $iscc "/DMyAppVersion=$AppVersion" $IssPath
     if ($LASTEXITCODE -ne 0) {
         throw "Inno Setup 編譯失敗 (ExitCode=$LASTEXITCODE)。"
     }

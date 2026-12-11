@@ -18,6 +18,7 @@ namespace TrayBattery.UI
         private readonly Action _openAddDeviceAction;
         private readonly Action _openSettingsAction;
         private readonly Action _openDiagnosticsAction;
+        private readonly Action _exitAppAction;
         private readonly ToolTip _toolTip;
 
         private readonly Font _baseFont;
@@ -36,25 +37,32 @@ namespace TrayBattery.UI
         private TopBarButton _settingsBtn;
         private TopBarButton _minBtn;
         private TopBarButton _closeBtn;
+        private UpdatePillButton _updateBtn;
+        private System.Windows.Forms.Timer _updateStatusResetTimer;
+        private UpdateCheckResult _availableUpdate;
         private HeroCanvasControl _heroCanvas;
         private FlowLayoutPanel _switcherPanel;
 
         private IList<DeviceBatteryInfo> _devices = new List<DeviceBatteryInfo>();
+        private readonly List<DevicePillControl> _pillControls = new List<DevicePillControl>();
         private AppConfig _configSnapshot;
         private string _selectedDeviceId;
+        private string _heroMenuDeviceId;
 
         public DashboardForm(
             BatteryMonitorService monitor,
             ThemeService themeService,
             Action openAddDeviceAction,
             Action openSettingsAction,
-            Action openDiagnosticsAction)
+            Action openDiagnosticsAction,
+            Action exitAppAction = null)
         {
             _monitor = monitor;
             _themeService = themeService;
             _openAddDeviceAction = openAddDeviceAction;
             _openSettingsAction = openSettingsAction;
             _openDiagnosticsAction = openDiagnosticsAction;
+            _exitAppAction = exitAppAction;
             _toolTip = new ToolTip();
 
             _baseFont = new Font("Microsoft JhengHei UI", 9.5f);
@@ -68,9 +76,9 @@ namespace TrayBattery.UI
 
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
-            Width = 860;
-            Height = 604;
-            MinimumSize = new Size(720, 520);
+            Width = S(860);
+            Height = S(604);
+            MinimumSize = new Size(S(720), S(520));
             DoubleBuffered = true;
             Text = "TrayBattery";
             Font = _baseFont;
@@ -83,6 +91,36 @@ namespace TrayBattery.UI
             RefreshData();
         }
 
+        private int S(int px)
+        {
+            return UiDrawingHelper.ScalePx(px, UiDrawingHelper.GetDpiScale(this));
+        }
+
+        protected override void OnDpiChanged(DpiChangedEventArgs e)
+        {
+            base.OnDpiChanged(e);
+            MinimumSize = new Size(S(720), S(520));
+            if (_topBar != null)
+            {
+                _topBar.Height = S(54);
+                Size btnSize = new Size(S(34), S(30));
+                _closeBtn.Size = btnSize;
+                _minBtn.Size = btnSize;
+                _settingsBtn.Size = btnSize;
+                _addBtn.Size = btnSize;
+                _updateBtn.Location = new Point(S(144), S(14));
+                _updateBtn.Height = S(26);
+                _updateBtn.RefreshMetrics();
+                LayoutTopBarButtons();
+            }
+            if (_switcherPanel != null)
+            {
+                _switcherPanel.Height = S(64);
+            }
+            _pillControls.Clear();
+            RefreshData();
+        }
+
         private void BuildLayout()
         {
             Padding = new Padding(1);
@@ -90,26 +128,42 @@ namespace TrayBattery.UI
             _topBar = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 54
+                Height = S(54)
             };
             _topBar.Paint += OnTopBarPaint;
             _topBar.MouseDown += OnTopBarMouseDown;
 
-            _closeBtn = new TopBarButton(TopBarButton.Kind.Close) { Size = new Size(34, 30) };
-            _minBtn = new TopBarButton(TopBarButton.Kind.Minimize) { Size = new Size(34, 30) };
-            _settingsBtn = new TopBarButton(TopBarButton.Kind.Settings) { Size = new Size(34, 30) };
-            _addBtn = new TopBarButton(TopBarButton.Kind.Add) { Size = new Size(34, 30) };
+            Size btnSize = new Size(S(34), S(30));
+            _closeBtn = new TopBarButton(TopBarButton.Kind.Close) { Size = btnSize };
+            _minBtn = new TopBarButton(TopBarButton.Kind.Minimize) { Size = btnSize };
+            _settingsBtn = new TopBarButton(TopBarButton.Kind.Settings) { Size = btnSize };
+            _addBtn = new TopBarButton(TopBarButton.Kind.Add) { Size = btnSize };
+            _updateBtn = new UpdatePillButton(_tinyFont) { Location = new Point(S(144), S(14)), Height = S(26) };
 
+            _updateStatusResetTimer = new System.Windows.Forms.Timer { Interval = 3200 };
+            _updateStatusResetTimer.Tick += (s, e) =>
+            {
+                _updateStatusResetTimer.Stop();
+                if (_updateBtn != null && _updateBtn.CurrentState != UpdatePillButton.VisualState.UpdateAvailable)
+                {
+                    _updateBtn.ResetToIdle();
+                    _toolTip.SetToolTip(_updateBtn, "檢查 GitHub 新版本");
+                }
+            };
+
+            _toolTip.SetToolTip(_updateBtn, "檢查 GitHub 新版本");
             _toolTip.SetToolTip(_addBtn, "添加 USB 設備");
             _toolTip.SetToolTip(_settingsBtn, "設定與裝置管理");
             _toolTip.SetToolTip(_minBtn, "最小化");
             _toolTip.SetToolTip(_closeBtn, "關閉並縮回系統匣");
 
+            _updateBtn.Click += (s, e) => OnUpdatePillClicked();
             _addBtn.Click += (s, e) => _openAddDeviceAction?.Invoke();
             _settingsBtn.Click += (s, e) => _openSettingsAction?.Invoke();
             _minBtn.Click += (s, e) => WindowState = FormWindowState.Minimized;
             _closeBtn.Click += (s, e) => Close();
 
+            _topBar.Controls.Add(_updateBtn);
             _topBar.Controls.Add(_addBtn);
             _topBar.Controls.Add(_settingsBtn);
             _topBar.Controls.Add(_minBtn);
@@ -119,11 +173,11 @@ namespace TrayBattery.UI
             _switcherPanel = new FlowLayoutPanel
             {
                 Dock = DockStyle.Bottom,
-                Height = 64,
+                Height = S(64),
                 FlowDirection = FlowDirection.LeftToRight,
                 WrapContents = false,
                 AutoScroll = true,
-                Padding = new Padding(24, 10, 24, 12)
+                Padding = new Padding(S(24), S(10), S(24), S(12))
             };
 
             _heroCanvas = new HeroCanvasControl(
@@ -150,10 +204,11 @@ namespace TrayBattery.UI
         {
             if (_topBar == null) return;
             int w = _topBar.ClientSize.Width > 0 ? _topBar.ClientSize.Width : Width;
-            _closeBtn.Location = new Point(w - 46, 12);
-            _minBtn.Location = new Point(w - 84, 12);
-            _settingsBtn.Location = new Point(w - 122, 12);
-            _addBtn.Location = new Point(w - 160, 12);
+            int y = S(12);
+            _closeBtn.Location = new Point(w - S(46), y);
+            _minBtn.Location = new Point(w - S(84), y);
+            _settingsBtn.Location = new Point(w - S(122), y);
+            _addBtn.Location = new Point(w - S(160), y);
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -192,12 +247,16 @@ namespace TrayBattery.UI
         {
             if (disposing)
             {
+                _monitor.DevicesUpdated -= OnDevicesUpdated;
+                _themeService.ThemeChanged -= OnThemeChanged;
                 if (_heroCanvas != null)
                 {
                     ContextMenuStrip heroMenu = _heroCanvas.ContextMenuStrip;
                     _heroCanvas.ContextMenuStrip = null;
                     heroMenu?.Dispose();
                 }
+                _updateStatusResetTimer?.Stop();
+                _updateStatusResetTimer?.Dispose();
                 _toolTip?.Dispose();
                 _baseFont?.Dispose();
                 _brandFont?.Dispose();
@@ -257,6 +316,7 @@ namespace TrayBattery.UI
             _heroCanvas.UpdatePalette(palette);
             _switcherPanel.BackColor = palette.WindowBackground;
 
+            _updateBtn.UpdatePalette(palette);
             _addBtn.UpdatePalette(palette);
             _settingsBtn.UpdatePalette(palette);
             _minBtn.UpdatePalette(palette);
@@ -306,20 +366,79 @@ namespace TrayBattery.UI
             DeviceBatteryInfo active = _devices.FirstOrDefault(d => string.Equals(d.Id, _selectedDeviceId, StringComparison.OrdinalIgnoreCase));
             string activeName = active != null ? _configSnapshot.GetDisplayName(active) : null;
             string remainingText = active != null ? _monitor.GetEstimatedRemainingText(active) : null;
-            IList<BatterySample> historySamples = active != null ? _monitor.GetDeviceHistorySnapshot(active.Id) : null;
+            IList<BatterySample> historySamples = active != null ? _monitor.GetDeviceHistorySnapshot(active) : null;
             _heroCanvas.SetDevice(active, activeName, _configSnapshot.LowBatteryThreshold, _monitor.IsRefreshing, remainingText, historySamples);
 
-            ContextMenuStrip oldHeroMenu = _heroCanvas.ContextMenuStrip;
-            _heroCanvas.ContextMenuStrip = active != null ? CreateDeviceContextMenu(active, isHero: true) : null;
-            oldHeroMenu?.Dispose();
+            string nextHeroMenuId = active != null ? active.Id : null;
+            if (!string.Equals(_heroMenuDeviceId, nextHeroMenuId, StringComparison.OrdinalIgnoreCase) ||
+                (active != null && _heroCanvas.ContextMenuStrip == null))
+            {
+                _heroMenuDeviceId = nextHeroMenuId;
+                ContextMenuStrip oldHeroMenu = _heroCanvas.ContextMenuStrip;
+                _heroCanvas.ContextMenuStrip = active != null ? CreateDeviceContextMenu(active.Id, isHero: true) : null;
+                DisposeMenuSafely(oldHeroMenu);
+            }
 
             RebuildSwitcherStrip();
+        }
+
+        private static void DisposeMenuSafely(ContextMenuStrip menu)
+        {
+            if (menu == null || menu.IsDisposed) return;
+            if (menu.Visible)
+            {
+                menu.Closed += (s, e) =>
+                {
+                    if (!menu.IsDisposed) menu.Dispose();
+                };
+            }
+            else
+            {
+                menu.Dispose();
+            }
+        }
+
+        private bool CanUpdatePillsInPlace()
+        {
+            if (_pillControls.Count != _devices.Count) return false;
+            for (int i = 0; i < _devices.Count; i++)
+            {
+                if (!string.Equals(_pillControls[i].DeviceId, _devices[i].Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         private void RebuildSwitcherStrip()
         {
             ThemePalette palette = GetDashboardPalette();
+
+            if (_devices.Count > 0 && CanUpdatePillsInPlace())
+            {
+                int totalW = 0;
+                for (int i = 0; i < _devices.Count; i++)
+                {
+                    DeviceBatteryInfo dev = _devices[i];
+                    bool selected = string.Equals(dev.Id, _selectedDeviceId, StringComparison.OrdinalIgnoreCase);
+                    string name = _configSnapshot.GetDisplayName(dev);
+                    string valText = dev.BatteryPercent.HasValue
+                        ? dev.BatteryPercent.Value + "%"
+                        : (dev.IsSleeping ? "離線" : "已連線");
+                    _pillControls[i].UpdateData(dev, name, valText, selected, _configSnapshot.LowBatteryThreshold, palette);
+                    totalW += _pillControls[i].Width + _pillControls[i].Margin.Right;
+                }
+                int pad = Math.Max(S(20), (_switcherPanel.ClientSize.Width - totalW) / 2);
+                if (_switcherPanel.Padding.Left != pad)
+                {
+                    _switcherPanel.Padding = new Padding(pad, S(10), S(20), S(12));
+                }
+                return;
+            }
+
             _switcherPanel.SuspendLayout();
+            _pillControls.Clear();
             while (_switcherPanel.Controls.Count > 0)
             {
                 Control old = _switcherPanel.Controls[0];
@@ -330,7 +449,6 @@ namespace TrayBattery.UI
             if (_devices.Count > 0)
             {
                 int totalWidth = 0;
-                var pills = new List<DevicePillControl>();
                 foreach (var dev in _devices)
                 {
                     bool selected = string.Equals(dev.Id, _selectedDeviceId, StringComparison.OrdinalIgnoreCase);
@@ -339,23 +457,24 @@ namespace TrayBattery.UI
                         ? dev.BatteryPercent.Value + "%"
                         : (dev.IsSleeping ? "離線" : "已連線");
 
+                    string devIdCopy = dev.Id;
                     var pill = new DevicePillControl(dev, name, valText, selected, _configSnapshot.LowBatteryThreshold, palette, _pillFont);
                     pill.MouseClick += (s, e) =>
                     {
                         if (e.Button == MouseButtons.Left)
                         {
-                            _selectedDeviceId = dev.Id;
+                            _selectedDeviceId = devIdCopy;
                             RefreshData();
                         }
                     };
-                    pill.ContextMenuStrip = CreateDeviceContextMenu(dev, isHero: false);
-                    pills.Add(pill);
-                    totalWidth += pill.Width + 8;
+                    pill.ContextMenuStrip = CreateDeviceContextMenu(devIdCopy, isHero: false);
+                    _pillControls.Add(pill);
+                    totalWidth += pill.Width + pill.Margin.Right;
                 }
 
-                int leftPad = Math.Max(20, (_switcherPanel.ClientSize.Width - totalWidth) / 2);
-                _switcherPanel.Padding = new Padding(leftPad, 10, 20, 12);
-                foreach (var pill in pills)
+                int leftPad = Math.Max(S(20), (_switcherPanel.ClientSize.Width - totalWidth) / 2);
+                _switcherPanel.Padding = new Padding(leftPad, S(10), S(20), S(12));
+                foreach (var pill in _pillControls)
                 {
                     _switcherPanel.Controls.Add(pill);
                 }
@@ -367,21 +486,103 @@ namespace TrayBattery.UI
         private void OnTopBarPaint(object sender, PaintEventArgs e)
         {
             ThemePalette palette = GetDashboardPalette();
+            float s = UiDrawingHelper.GetDpiScale(this);
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
             // Minimal brand mark + wordmark in top-left (like Maono logo)
-            using (var accentPen = new Pen(palette.AccentColor, 2.0f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            using (var accentPen = new Pen(palette.AccentColor, 2.0f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round })
             {
-                g.DrawLine(accentPen, 22f, 20f, 22f, 32f);
-                g.DrawLine(accentPen, 26.5f, 17f, 26.5f, 35f);
-                g.DrawLine(accentPen, 31f, 22f, 31f, 30f);
+                g.DrawLine(accentPen, 22f * s, 20f * s, 22f * s, 32f * s);
+                g.DrawLine(accentPen, 26.5f * s, 17f * s, 26.5f * s, 35f * s);
+                g.DrawLine(accentPen, 31f * s, 22f * s, 31f * s, 30f * s);
             }
 
             using (var textBrush = new SolidBrush(palette.PrimaryText))
             {
-                g.DrawString("TrayBattery", _brandFont, textBrush, 39f, 15f);
+                g.DrawString("TrayBattery", _brandFont, textBrush, 39f * s, 15f * s);
+            }
+        }
+
+        private void OnUpdatePillClicked()
+        {
+            if (_updateBtn == null || _updateBtn.CurrentState == UpdatePillButton.VisualState.Checking)
+            {
+                return;
+            }
+
+            if (_updateBtn.CurrentState == UpdatePillButton.VisualState.UpdateAvailable && _availableUpdate != null)
+            {
+                ShowUpdateDialog(_availableUpdate);
+                return;
+            }
+
+            _updateStatusResetTimer.Stop();
+            _updateBtn.SetState(UpdatePillButton.VisualState.Checking, "檢查中...");
+            _toolTip.SetToolTip(_updateBtn, "正在連線 GitHub 檢查最新版本...");
+
+            UpdateService.CheckForUpdatesAsync(res =>
+            {
+                if (IsDisposed || !IsHandleCreated) return;
+                try
+                {
+                    BeginInvoke((Action)(() => OnUpdateCheckCompleted(res)));
+                }
+                catch
+                {
+                }
+            });
+        }
+
+        private void OnUpdateCheckCompleted(UpdateCheckResult res)
+        {
+            if (IsDisposed) return;
+
+            if (res != null && res.Success && res.HasUpdate)
+            {
+                _availableUpdate = res;
+                _updateBtn.SetState(UpdatePillButton.VisualState.UpdateAvailable, "更新 " + res.LatestTag);
+                _toolTip.SetToolTip(_updateBtn, "點擊立即升級至 " + res.LatestTag);
+                ShowUpdateDialog(res);
+                return;
+            }
+
+            if (res != null && res.Success)
+            {
+                _availableUpdate = null;
+                _updateBtn.SetState(UpdatePillButton.VisualState.UpToDate, "已是最新");
+                _toolTip.SetToolTip(_updateBtn, "目前已是最新版本 " + UpdateService.GetCurrentVersionDisplay());
+                _updateStatusResetTimer.Interval = 3000;
+                _updateStatusResetTimer.Start();
+                return;
+            }
+
+            string err = (res != null && !string.IsNullOrWhiteSpace(res.ErrorMessage))
+                ? res.ErrorMessage
+                : "無法檢查更新";
+            _updateBtn.SetState(UpdatePillButton.VisualState.Error, "檢查失敗");
+            _toolTip.SetToolTip(_updateBtn, err);
+            _updateStatusResetTimer.Interval = 4000;
+            _updateStatusResetTimer.Start();
+        }
+
+        private void ShowUpdateDialog(UpdateCheckResult result)
+        {
+            using (var dlg = new UpdateDialogForm(result, GetDashboardPalette()))
+            {
+                dlg.ShowDialog(this);
+                if (dlg.UpdateLaunched)
+                {
+                    if (_exitAppAction != null)
+                    {
+                        _exitAppAction();
+                    }
+                    else
+                    {
+                        Application.Exit();
+                    }
+                }
             }
         }
 
@@ -404,22 +605,26 @@ namespace TrayBattery.UI
             RefreshData();
         }
 
-        private ContextMenuStrip CreateDeviceContextMenu(DeviceBatteryInfo dev, bool isHero)
+        private ContextMenuStrip CreateDeviceContextMenu(string deviceId, bool isHero)
         {
             var menu = new ContextMenuStrip();
             var renameItem = new ToolStripMenuItem("自訂名稱");
             renameItem.Click += (s, e) =>
             {
-                if (!isHero && !string.Equals(_selectedDeviceId, dev.Id, StringComparison.OrdinalIgnoreCase))
+                if (!isHero && !string.Equals(_selectedDeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
                 {
-                    _selectedDeviceId = dev.Id;
+                    _selectedDeviceId = deviceId;
                     RefreshData();
                 }
                 _heroCanvas.BeginInlineRename();
             };
 
             var deleteItem = new ToolStripMenuItem("刪除設備");
-            deleteItem.Click += (s, e) => DeleteDevice(dev);
+            deleteItem.Click += (s, e) =>
+            {
+                DeviceBatteryInfo target = _devices.FirstOrDefault(d => string.Equals(d.Id, deviceId, StringComparison.OrdinalIgnoreCase));
+                DeleteDevice(target ?? new DeviceBatteryInfo { Id = deviceId });
+            };
 
             menu.Items.Add(renameItem);
             menu.Items.Add(deleteItem);
@@ -436,7 +641,17 @@ namespace TrayBattery.UI
             }
             else
             {
-                _monitor.UpdateSettings(cfg => cfg.SetHidden(dev.Id, true));
+                _monitor.UpdateSettings(cfg =>
+                {
+                    cfg.SetHidden(dev.Id, true);
+                    if (dev.AliasIds != null)
+                    {
+                        for (int i = 0; i < dev.AliasIds.Count; i++)
+                        {
+                            cfg.SetHidden(dev.AliasIds[i], true);
+                        }
+                    }
+                });
             }
         }
 
@@ -448,10 +663,163 @@ namespace TrayBattery.UI
             }
 
             string trimmed = newName.Trim();
+            DeviceBatteryInfo current = _devices.FirstOrDefault(d => string.Equals(d.Id, deviceId, StringComparison.OrdinalIgnoreCase));
+            List<string> aliases = current != null && current.AliasIds != null ? new List<string>(current.AliasIds) : null;
             _monitor.UpdateSettings(cfg =>
             {
                 cfg.CustomNames[deviceId] = trimmed;
+                if (aliases != null)
+                {
+                    for (int i = 0; i < aliases.Count; i++)
+                    {
+                        cfg.CustomNames[aliases[i]] = trimmed;
+                    }
+                }
             });
+        }
+
+        private sealed class UpdatePillButton : Control
+        {
+            public enum VisualState
+            {
+                Idle,
+                Checking,
+                UpToDate,
+                UpdateAvailable,
+                Error
+            }
+
+            private readonly Font _font;
+            private ThemePalette _palette;
+            private VisualState _state = VisualState.Idle;
+            private string _label;
+            private bool _hovered;
+
+            public VisualState CurrentState => _state;
+
+            public UpdatePillButton(Font font)
+            {
+                _font = font;
+                _label = UpdateService.GetCurrentVersionDisplay();
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
+                BackColor = Color.Transparent;
+                Cursor = Cursors.Hand;
+                UpdateWidth();
+            }
+
+            public void UpdatePalette(ThemePalette palette)
+            {
+                _palette = palette;
+                Invalidate();
+            }
+
+            public void ResetToIdle()
+            {
+                SetState(VisualState.Idle, UpdateService.GetCurrentVersionDisplay());
+            }
+
+            public void SetState(VisualState state, string label)
+            {
+                _state = state;
+                _label = string.IsNullOrEmpty(label) ? UpdateService.GetCurrentVersionDisplay() : label;
+                Cursor = state == VisualState.Checking ? Cursors.WaitCursor : Cursors.Hand;
+                UpdateWidth();
+                Invalidate();
+            }
+
+            public void RefreshMetrics()
+            {
+                UpdateWidth();
+                Invalidate();
+            }
+
+            private void UpdateWidth()
+            {
+                float s = UiDrawingHelper.GetDpiScale(this);
+                int textW = TextRenderer.MeasureText(_label, _font).Width;
+                Width = Math.Max(UiDrawingHelper.ScalePx(70, s), Math.Min(UiDrawingHelper.ScalePx(138, s), textW + UiDrawingHelper.ScalePx(28, s)));
+            }
+
+            protected override void OnMouseEnter(EventArgs e)
+            {
+                base.OnMouseEnter(e);
+                _hovered = true;
+                Invalidate();
+            }
+
+            protected override void OnMouseLeave(EventArgs e)
+            {
+                base.OnMouseLeave(e);
+                _hovered = false;
+                Invalidate();
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                if (_palette == null) return;
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+                Color bg = _hovered ? _palette.CardHoverBackground : _palette.BadgeBackground;
+                Color border = _palette.BorderColor;
+                Color textColor = _hovered ? _palette.PrimaryText : _palette.MutedText;
+                Color iconColor = _hovered ? _palette.PrimaryText : _palette.SecondaryText;
+
+                if (_state == VisualState.UpdateAvailable)
+                {
+                    bg = Color.FromArgb(_hovered ? 48 : 30, _palette.AccentColor);
+                    border = Color.FromArgb(140, _palette.AccentColor);
+                    textColor = _palette.AccentColor;
+                    iconColor = _palette.AccentColor;
+                }
+                else if (_state == VisualState.UpToDate)
+                {
+                    border = Color.FromArgb(100, _palette.AccentColor);
+                    textColor = _palette.AccentColor;
+                    iconColor = _palette.AccentColor;
+                }
+                else if (_state == VisualState.Error)
+                {
+                    border = Color.FromArgb(120, _palette.LowBatteryColor);
+                    textColor = _palette.LowBatteryColor;
+                    iconColor = _palette.LowBatteryColor;
+                }
+
+                float r = (Height - 1f) / 2f;
+                using (var bgBrush = new SolidBrush(bg))
+                using (var pen = new Pen(border, 1f))
+                {
+                    UiDrawingHelper.FillRoundedRect(g, bgBrush, 0.5f, 0.5f, Width - 2f, Height - 2f, r);
+                    UiDrawingHelper.DrawRoundedRect(g, pen, 0.5f, 0.5f, Width - 2f, Height - 2f, r);
+                }
+
+                float s = UiDrawingHelper.GetDpiScale(this);
+                float iconCx = 13f * s;
+                float iconCy = Height / 2f;
+                if (_state == VisualState.UpdateAvailable)
+                {
+                    using (var dotBrush = new SolidBrush(_palette.AccentColor))
+                    {
+                        g.FillEllipse(dotBrush, iconCx - 3.5f * s, iconCy - 3.5f * s, 7f * s, 7f * s);
+                    }
+                }
+                else
+                {
+                    using (var iconPen = new Pen(iconColor, 1.35f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    {
+                        g.DrawArc(iconPen, iconCx - 4.2f * s, iconCy - 4.2f * s, 8.4f * s, 8.4f * s, -65, 240);
+                        g.DrawLine(iconPen, iconCx + 2.1f * s, iconCy - 4.2f * s, iconCx + 4.3f * s, iconCy - 2.3f * s);
+                        g.DrawLine(iconPen, iconCx + 2.1f * s, iconCy - 4.2f * s, iconCx + 4.2f * s, iconCy - 5.2f * s);
+                    }
+                }
+
+                using (var textBrush = new SolidBrush(textColor))
+                using (var fmt = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+                {
+                    g.DrawString(_label, _font, textBrush, new RectangleF(22f * s, 0, Width - 26f * s, Height), fmt);
+                }
+            }
         }
 
         private sealed class TopBarButton : Control
@@ -499,6 +867,7 @@ namespace TrayBattery.UI
             protected override void OnPaint(PaintEventArgs e)
             {
                 if (_palette == null) return;
+                float s = UiDrawingHelper.GetDpiScale(this);
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
 
@@ -507,7 +876,7 @@ namespace TrayBattery.UI
                     Color hoverBg = _kind == Kind.Close ? Color.FromArgb(196, 43, 28) : _palette.CardHoverBackground;
                     using (var brush = new SolidBrush(hoverBg))
                     {
-                        UiDrawingHelper.FillRoundedRect(g, brush, 0, 0, Width - 1, Height - 1, 6f);
+                        UiDrawingHelper.FillRoundedRect(g, brush, 0, 0, Width - 1, Height - 1, 6f * s);
                     }
                 }
 
@@ -515,30 +884,30 @@ namespace TrayBattery.UI
                 float cx = Width / 2f;
                 float cy = Height / 2f;
 
-                using (var pen = new Pen(fg, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                using (var pen = new Pen(fg, 1.5f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                 {
                     switch (_kind)
                     {
                         case Kind.Add:
-                            g.DrawLine(pen, cx - 5.5f, cy, cx + 5.5f, cy);
-                            g.DrawLine(pen, cx, cy - 5.5f, cx, cy + 5.5f);
+                            g.DrawLine(pen, cx - 5.5f * s, cy, cx + 5.5f * s, cy);
+                            g.DrawLine(pen, cx, cy - 5.5f * s, cx, cy + 5.5f * s);
                             break;
                         case Kind.Minimize:
-                            g.DrawLine(pen, cx - 5.5f, cy, cx + 5.5f, cy);
+                            g.DrawLine(pen, cx - 5.5f * s, cy, cx + 5.5f * s, cy);
                             break;
                         case Kind.Close:
-                            g.DrawLine(pen, cx - 4.8f, cy - 4.8f, cx + 4.8f, cy + 4.8f);
-                            g.DrawLine(pen, cx + 4.8f, cy - 4.8f, cx - 4.8f, cy + 4.8f);
+                            g.DrawLine(pen, cx - 4.8f * s, cy - 4.8f * s, cx + 4.8f * s, cy + 4.8f * s);
+                            g.DrawLine(pen, cx + 4.8f * s, cy - 4.8f * s, cx - 4.8f * s, cy + 4.8f * s);
                             break;
                         case Kind.Settings:
-                            g.DrawEllipse(pen, cx - 3.2f, cy - 3.2f, 6.4f, 6.4f);
+                            g.DrawEllipse(pen, cx - 3.2f * s, cy - 3.2f * s, 6.4f * s, 6.4f * s);
                             for (int i = 0; i < 8; i++)
                             {
                                 double ang = i * Math.PI / 4.0;
-                                float x1 = cx + (float)Math.Cos(ang) * 4.7f;
-                                float y1 = cy + (float)Math.Sin(ang) * 4.7f;
-                                float x2 = cx + (float)Math.Cos(ang) * 6.4f;
-                                float y2 = cy + (float)Math.Sin(ang) * 6.4f;
+                                float x1 = cx + (float)Math.Cos(ang) * 4.7f * s;
+                                float y1 = cy + (float)Math.Sin(ang) * 4.7f * s;
+                                float x2 = cx + (float)Math.Cos(ang) * 6.4f * s;
+                                float y2 = cy + (float)Math.Sin(ang) * 6.4f * s;
                                 g.DrawLine(pen, x1, y1, x2, y2);
                             }
                             break;
@@ -617,10 +986,11 @@ namespace TrayBattery.UI
             {
                 if (_device == null || _palette == null) return;
 
-                int boxW = Math.Min(420, Math.Max(220, Width - 160));
+                float s = UiDrawingHelper.GetDpiScale(this);
+                int boxW = Math.Min(UiDrawingHelper.ScalePx(420, s), Math.Max(UiDrawingHelper.ScalePx(220, s), Width - UiDrawingHelper.ScalePx(160, s)));
                 _inlineRenameBox.BackColor = _palette.CardBackground;
                 _inlineRenameBox.ForeColor = _palette.PrimaryText;
-                _inlineRenameBox.Bounds = new Rectangle((Width - boxW) / 2, 20, boxW, 34);
+                _inlineRenameBox.Bounds = new Rectangle((Width - boxW) / 2, UiDrawingHelper.ScalePx(20, s), boxW, UiDrawingHelper.ScalePx(34, s));
                 _inlineRenameBox.Text = _displayName ?? _device.DefaultName ?? string.Empty;
                 _inlineRenameBox.Visible = true;
                 _inlineRenameBox.Focus();
@@ -700,7 +1070,7 @@ namespace TrayBattery.UI
                 string remainingText,
                 IList<BatterySample> historySamples)
             {
-                if (_device != null && device != null && !string.Equals(_device.Id, device.Id, StringComparison.OrdinalIgnoreCase))
+                if (_device != null && (device == null || !string.Equals(_device.Id, device.Id, StringComparison.OrdinalIgnoreCase)))
                 {
                     CancelInlineRename();
                 }
@@ -762,6 +1132,7 @@ namespace TrayBattery.UI
             protected override void OnPaint(PaintEventArgs e)
             {
                 if (_palette == null) return;
+                float s = UiDrawingHelper.GetDpiScale(this);
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
@@ -772,17 +1143,17 @@ namespace TrayBattery.UI
 
                 if (_device == null)
                 {
-                    DrawEmptyShowcase(g, cx, cy);
+                    DrawEmptyShowcase(g, cx, cy, s);
                     return;
                 }
 
                 Color levelColor = ResolveLevelColor();
 
                 // 1. Centered Device Name (clickable or inline editable)
-                _heroNameRect = new RectangleF(Math.Max(40f, cx - 210f), 18f, Math.Min(420f, Width - 80f), 38f);
+                _heroNameRect = new RectangleF(Math.Max(40f * s, cx - 210f * s), 18f * s, Math.Min(420f * s, Width - 80f * s), 38f * s);
                 if (_inlineRenameBox.Visible)
                 {
-                    using (var accentPen = new Pen(_palette.AccentColor, 2f))
+                    using (var accentPen = new Pen(_palette.AccentColor, 2f * s))
                     {
                         g.DrawLine(accentPen, _inlineRenameBox.Left, _inlineRenameBox.Bottom + 2, _inlineRenameBox.Right, _inlineRenameBox.Bottom + 2);
                     }
@@ -799,18 +1170,22 @@ namespace TrayBattery.UI
                 // 1b. Brand / Connection & Charging / Low-Battery Badge Pills (hidden during inline rename)
                 if (!_inlineRenameBox.Visible)
                 {
-                    DrawStatusBadges(g, cx, 60f, _device, levelColor);
+                    DrawStatusBadges(g, cx, 60f * s, _device, levelColor, s);
                 }
 
                 // 2. Soft Radial Ambient Glow behind the hero illustration
-                float heroY = Math.Max(150f, Math.Min(cy - 48f, Height - 275f));
-                DrawAmbientGlow(g, cx, heroY, 102f, levelColor, _device.IsSleeping ? 26 : 54);
+                float heroY = Math.Max(150f * s, Math.Min(cy - 48f * s, Height - 275f * s));
+                DrawAmbientGlow(g, cx, heroY, 102f * s, levelColor, _device.IsSleeping ? 26 : 54);
 
-                // 3. Large Custom Vector Device Illustration
-                DrawHeroDeviceIllustration(g, cx, heroY, _device, levelColor);
+                // 3. Large Custom Vector Device Illustration (pure vector scaled around hero center)
+                GraphicsState heroState = g.Save();
+                g.TranslateTransform(cx, heroY);
+                if (Math.Abs(s - 1f) > 0.01f) g.ScaleTransform(s, s);
+                DrawHeroDeviceIllustration(g, 0f, 0f, _device, levelColor);
+                g.Restore(heroState);
 
                 // 4. Percentage / Status + Slim Rounded Progress Bar + Subtitle
-                float statsY = heroY + 84f;
+                float statsY = heroY + 84f * s;
                 string valueText = _device.BatteryPercent.HasValue
                     ? _device.BatteryPercent.Value + "%"
                     : (_device.IsSleeping ? "離線" : "已連線");
@@ -818,16 +1193,16 @@ namespace TrayBattery.UI
                 using (var valBrush = new SolidBrush(_device.IsSleeping ? _palette.MutedText : _palette.PrimaryText))
                 using (var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                 {
-                    g.DrawString(valueText, _pctFont, valBrush, new RectangleF(cx - 120, statsY, 240, 34), fmt);
+                    g.DrawString(valueText, _pctFont, valBrush, new RectangleF(cx - 120f * s, statsY, 240f * s, 34f * s), fmt);
                 }
 
-                float barW = 220f;
-                float barH = 6f;
+                float barW = 220f * s;
+                float barH = 6f * s;
                 float barX = cx - barW / 2f;
-                float barY = statsY + 38f;
+                float barY = statsY + 38f * s;
                 using (var trackBrush = new SolidBrush(_palette.ProgressTrack))
                 {
-                    UiDrawingHelper.FillRoundedRect(g, trackBrush, barX, barY, barW, barH, 3f);
+                    UiDrawingHelper.FillRoundedRect(g, trackBrush, barX, barY, barW, barH, barH / 2f);
                 }
 
                 if (_device.BatteryPercent.HasValue)
@@ -835,14 +1210,14 @@ namespace TrayBattery.UI
                     float ratio = Math.Max(0.04f, Math.Min(1.0f, _device.BatteryPercent.Value / 100f));
                     using (var fillBrush = new SolidBrush(levelColor))
                     {
-                        UiDrawingHelper.FillRoundedRect(g, fillBrush, barX, barY, barW * ratio, barH, 3f);
+                        UiDrawingHelper.FillRoundedRect(g, fillBrush, barX, barY, barW * ratio, barH, barH / 2f);
                     }
                 }
                 else if (!_device.IsSleeping)
                 {
                     using (var fillBrush = new SolidBrush(levelColor))
                     {
-                        UiDrawingHelper.FillRoundedRect(g, fillBrush, barX, barY, barW, barH, 3f);
+                        UiDrawingHelper.FillRoundedRect(g, fillBrush, barX, barY, barW, barH, barH / 2f);
                     }
                 }
 
@@ -850,52 +1225,52 @@ namespace TrayBattery.UI
                 using (var subBrush = new SolidBrush(_palette.SecondaryText))
                 using (var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                 {
-                    g.DrawString(sub, _subFont, subBrush, new RectangleF(40, barY + 10f, Width - 80, 22), fmt);
+                    g.DrawString(sub, _subFont, subBrush, new RectangleF(40f * s, barY + 10f * s, Width - 80f * s, 22f * s), fmt);
                 }
 
                 // 5. Subtle action links
-                float linkY = barY + 36f;
-                _refreshLinkRect = new RectangleF(cx - 125f, linkY, 76f, 24f);
-                _renameLinkRect = new RectangleF(cx - 38f, linkY, 76f, 24f);
-                _diagLinkRect = new RectangleF(cx + 49f, linkY, 76f, 24f);
+                float linkY = barY + 36f * s;
+                _refreshLinkRect = new RectangleF(cx - 125f * s, linkY, 76f * s, 24f * s);
+                _renameLinkRect = new RectangleF(cx - 38f * s, linkY, 76f * s, 24f * s);
+                _diagLinkRect = new RectangleF(cx + 49f * s, linkY, 76f * s, 24f * s);
 
                 DrawSubtleLink(g, _isRefreshing ? "更新中..." : "立即重整", _refreshLinkRect, _hoveredLinkIndex == 0);
                 DrawSubtleLink(g, "自訂名稱", _renameLinkRect, _hoveredLinkIndex == 1);
                 DrawSubtleLink(g, "裝置診斷", _diagLinkRect, _hoveredLinkIndex == 2);
 
                 // 6. Mini 7-day battery sparkline (rendered cleanly when >= 2 samples & vertical room available)
-                float sparkTop = linkY + 30f;
-                if (_historySamples != null && _historySamples.Count >= 2 && Height - sparkTop >= 58f)
+                float sparkTop = linkY + 30f * s;
+                if (_historySamples != null && _historySamples.Count >= 2 && Height - sparkTop >= 58f * s)
                 {
-                    DrawMiniSparkline(g, new RectangleF(cx - 144f, sparkTop, 288f, 50f), _historySamples, levelColor);
+                    DrawMiniSparkline(g, new RectangleF(cx - 144f * s, sparkTop, 288f * s, 50f * s), _historySamples, levelColor, s);
                 }
             }
 
-            private void DrawEmptyShowcase(Graphics g, float cx, float cy)
+            private void DrawEmptyShowcase(Graphics g, float cx, float cy, float s)
             {
-                DrawAmbientGlow(g, cx, cy - 36f, 90f, _palette.AccentColor, 34);
-                using (var pen = new Pen(_palette.SecondaryText, 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                DrawAmbientGlow(g, cx, cy - 36f * s, 90f * s, _palette.AccentColor, 34);
+                using (var pen = new Pen(_palette.SecondaryText, 2.2f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                 {
-                    g.DrawEllipse(pen, cx - 32f, cy - 68f, 64f, 64f);
-                    g.DrawLine(pen, cx - 14f, cy - 36f, cx + 14f, cy - 36f);
-                    g.DrawLine(pen, cx, cy - 50f, cx, cy - 22f);
+                    g.DrawEllipse(pen, cx - 32f * s, cy - 68f * s, 64f * s, 64f * s);
+                    g.DrawLine(pen, cx - 14f * s, cy - 36f * s, cx + 14f * s, cy - 36f * s);
+                    g.DrawLine(pen, cx, cy - 50f * s, cx, cy - 22f * s);
                 }
 
                 using (var titleBrush = new SolidBrush(_palette.PrimaryText))
                 using (var subBrush = new SolidBrush(_palette.SecondaryText))
                 using (var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                 {
-                    g.DrawString("尚未偵測到外設", _nameFont, titleBrush, new RectangleF(40, cy + 12f, Width - 80, 34), fmt);
-                    g.DrawString("可點擊下方或右上角的 + 按鈕，從電腦 USB 埠加入你的設備", _subFont, subBrush, new RectangleF(40, cy + 48f, Width - 80, 24), fmt);
+                    g.DrawString("尚未偵測到外設", _nameFont, titleBrush, new RectangleF(40f * s, cy + 12f * s, Width - 80f * s, 34f * s), fmt);
+                    g.DrawString("可點擊下方或右上角的 + 按鈕，從電腦 USB 埠加入你的設備", _subFont, subBrush, new RectangleF(40f * s, cy + 48f * s, Width - 80f * s, 24f * s), fmt);
                 }
 
-                _emptyAddBtnRect = new RectangleF(cx - 84f, cy + 88f, 168f, 36f);
+                _emptyAddBtnRect = new RectangleF(cx - 84f * s, cy + 88f * s, 168f * s, 36f * s);
                 Color btnColor = _hoveredLinkIndex == 3 ? ControlPaint.Light(_palette.AccentColor, 0.1f) : _palette.AccentColor;
                 using (var btnBrush = new SolidBrush(btnColor))
                 using (var btnText = new SolidBrush(Color.White))
                 using (var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                 {
-                    UiDrawingHelper.FillRoundedRect(g, btnBrush, _emptyAddBtnRect.X, _emptyAddBtnRect.Y, _emptyAddBtnRect.Width, _emptyAddBtnRect.Height, 18f);
+                    UiDrawingHelper.FillRoundedRect(g, btnBrush, _emptyAddBtnRect.X, _emptyAddBtnRect.Y, _emptyAddBtnRect.Width, _emptyAddBtnRect.Height, 18f * s);
                     g.DrawString("+ 添加 USB 設備", _subFont, btnText, _emptyAddBtnRect, fmt);
                 }
             }
@@ -942,7 +1317,7 @@ namespace TrayBattery.UI
                 return string.Join(" · ", parts);
             }
 
-            private void DrawStatusBadges(Graphics g, float cx, float y, DeviceBatteryInfo dev, Color levelColor)
+            private void DrawStatusBadges(Graphics g, float cx, float y, DeviceBatteryInfo dev, Color levelColor, float s)
             {
                 string brandText = DeviceBatteryInfo.GetConnectionDisplayName(dev.ConnectionType);
                 string stateText = null;
@@ -964,10 +1339,10 @@ namespace TrayBattery.UI
                     stateColor = _palette.LowBatteryColor;
                 }
 
-                float h = 21f;
-                float brandW = g.MeasureString(brandText, _tinyFont).Width + 18f;
-                float stateW = !string.IsNullOrEmpty(stateText) ? g.MeasureString(stateText, _tinyFont).Width + 18f : 0f;
-                float gap = stateW > 0f ? 6f : 0f;
+                float h = 21f * s;
+                float brandW = g.MeasureString(brandText, _tinyFont).Width + 18f * s;
+                float stateW = !string.IsNullOrEmpty(stateText) ? g.MeasureString(stateText, _tinyFont).Width + 18f * s : 0f;
+                float gap = stateW > 0f ? 6f * s : 0f;
                 float totalW = brandW + gap + stateW;
                 float startX = cx - totalW / 2f;
 
@@ -996,13 +1371,13 @@ namespace TrayBattery.UI
                 }
             }
 
-            private void DrawMiniSparkline(Graphics g, RectangleF rect, IList<BatterySample> samples, Color lineColor)
+            private void DrawMiniSparkline(Graphics g, RectangleF rect, IList<BatterySample> samples, Color lineColor, float s)
             {
                 using (var bgBrush = new SolidBrush(_palette.CardBackground))
                 using (var borderPen = new Pen(_palette.BorderColor, 1f))
                 {
-                    UiDrawingHelper.FillRoundedRect(g, bgBrush, rect.X, rect.Y, rect.Width, rect.Height, 8f);
-                    UiDrawingHelper.DrawRoundedRect(g, borderPen, rect.X, rect.Y, rect.Width, rect.Height, 8f);
+                    UiDrawingHelper.FillRoundedRect(g, bgBrush, rect.X, rect.Y, rect.Width, rect.Height, 8f * s);
+                    UiDrawingHelper.DrawRoundedRect(g, borderPen, rect.X, rect.Y, rect.Width, rect.Height, 8f * s);
                 }
 
                 int minPct = 100;
@@ -1011,11 +1386,11 @@ namespace TrayBattery.UI
                 long maxT = long.MinValue;
                 for (int i = 0; i < samples.Count; i++)
                 {
-                    BatterySample s = samples[i];
-                    if (s.Percent < minPct) minPct = s.Percent;
-                    if (s.Percent > maxPct) maxPct = s.Percent;
-                    if (s.UnixSeconds < minT) minT = s.UnixSeconds;
-                    if (s.UnixSeconds > maxT) maxT = s.UnixSeconds;
+                    BatterySample sample = samples[i];
+                    if (sample.Percent < minPct) minPct = sample.Percent;
+                    if (sample.Percent > maxPct) maxPct = sample.Percent;
+                    if (sample.UnixSeconds < minT) minT = sample.UnixSeconds;
+                    if (sample.UnixSeconds > maxT) maxT = sample.UnixSeconds;
                 }
 
                 using (var leftBrush = new SolidBrush(_palette.MutedText))
@@ -1023,15 +1398,15 @@ namespace TrayBattery.UI
                 using (var leftFmt = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center })
                 using (var rightFmt = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
                 {
-                    g.DrawString("近 7 天電量變化", _tinyFont, leftBrush, new RectangleF(rect.X + 10f, rect.Y + 3f, 130f, 16f), leftFmt);
+                    g.DrawString("近 7 天電量變化", _tinyFont, leftBrush, new RectangleF(rect.X + 10f * s, rect.Y + 3f * s, 130f * s, 16f * s), leftFmt);
                     string rangeText = minPct == maxPct ? maxPct + "%" : string.Format("{0}% ~ {1}%", minPct, maxPct);
-                    g.DrawString(rangeText, _tinyFont, rightBrush, new RectangleF(rect.Right - 130f, rect.Y + 3f, 120f, 16f), rightFmt);
+                    g.DrawString(rangeText, _tinyFont, rightBrush, new RectangleF(rect.Right - 130f * s, rect.Y + 3f * s, 120f * s, 16f * s), rightFmt);
                 }
 
-                float plotX = rect.X + 10f;
-                float plotY = rect.Y + 21f;
-                float plotW = rect.Width - 20f;
-                float plotH = rect.Height - 27f;
+                float plotX = rect.X + 10f * s;
+                float plotY = rect.Y + 21f * s;
+                float plotW = rect.Width - 20f * s;
+                float plotH = rect.Height - 27f * s;
 
                 var pts = new PointF[samples.Count];
                 long spanT = Math.Max(1L, maxT - minT);
@@ -1057,7 +1432,7 @@ namespace TrayBattery.UI
                     g.FillPolygon(areaBrush, areaPts);
                 }
 
-                using (var linePen = new Pen(lineColor, 1.8f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+                using (var linePen = new Pen(lineColor, 1.8f * s) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
                 {
                     g.DrawLines(linePen, pts);
                 }
@@ -1065,7 +1440,7 @@ namespace TrayBattery.UI
                 PointF lastPt = pts[pts.Length - 1];
                 using (var dotBrush = new SolidBrush(lineColor))
                 {
-                    g.FillEllipse(dotBrush, lastPt.X - 3f, lastPt.Y - 3f, 6f, 6f);
+                    g.FillEllipse(dotBrush, lastPt.X - 3f * s, lastPt.Y - 3f * s, 6f * s, 6f * s);
                 }
             }
 
@@ -1408,14 +1783,16 @@ namespace TrayBattery.UI
 
         private sealed class DevicePillControl : Control
         {
-            private readonly DeviceBatteryInfo _device;
-            private readonly string _name;
-            private readonly string _valText;
-            private readonly bool _selected;
-            private readonly int _lowThreshold;
-            private readonly ThemePalette _palette;
+            private DeviceBatteryInfo _device;
+            private string _name;
+            private string _valText;
+            private bool _selected;
+            private int _lowThreshold;
+            private ThemePalette _palette;
             private readonly Font _font;
             private bool _hovered;
+
+            public string DeviceId => _device?.Id;
 
             public DevicePillControl(
                 DeviceBatteryInfo device,
@@ -1426,22 +1803,41 @@ namespace TrayBattery.UI
                 ThemePalette palette,
                 Font font)
             {
+                _font = font;
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+                Cursor = Cursors.Hand;
+                float s = UiDrawingHelper.GetDpiScale(this);
+                Height = UiDrawingHelper.ScalePx(36, s);
+                Margin = new Padding(0, 0, UiDrawingHelper.ScalePx(8, s), 0);
+                UpdateData(device, name, valText, selected, lowThreshold, palette);
+            }
+
+            public void UpdateData(
+                DeviceBatteryInfo device,
+                string name,
+                string valText,
+                bool selected,
+                int lowThreshold,
+                ThemePalette palette)
+            {
                 _device = device;
-                _name = name;
-                _valText = valText;
+                _name = name ?? string.Empty;
+                _valText = valText ?? string.Empty;
                 _selected = selected;
                 _lowThreshold = lowThreshold;
                 _palette = palette;
-                _font = font;
 
-                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
-                Cursor = Cursors.Hand;
-
-                string shortName = name.Length > 16 ? name.Substring(0, 15) + "…" : name;
-                int measured = TextRenderer.MeasureText(shortName + "  " + valText, font).Width;
-                Width = Math.Max(118, Math.Min(230, measured + 36));
-                Height = 36;
-                Margin = new Padding(0, 0, 8, 0);
+                float s = UiDrawingHelper.GetDpiScale(this);
+                int targetH = UiDrawingHelper.ScalePx(36, s);
+                if (Height != targetH) Height = targetH;
+                string shortName = _name.Length > 16 ? _name.Substring(0, 15) + "…" : _name;
+                int measured = TextRenderer.MeasureText(shortName + "  " + _valText, _font).Width;
+                int targetW = Math.Max(UiDrawingHelper.ScalePx(118, s), Math.Min(UiDrawingHelper.ScalePx(230, s), measured + UiDrawingHelper.ScalePx(36, s)));
+                if (Width != targetW)
+                {
+                    Width = targetW;
+                }
+                Invalidate();
             }
 
             protected override void Dispose(bool disposing)
@@ -1450,7 +1846,7 @@ namespace TrayBattery.UI
                 {
                     ContextMenuStrip menu = ContextMenuStrip;
                     ContextMenuStrip = null;
-                    menu?.Dispose();
+                    DisposeMenuSafely(menu);
                 }
                 base.Dispose(disposing);
             }
@@ -1471,18 +1867,20 @@ namespace TrayBattery.UI
 
             protected override void OnPaint(PaintEventArgs e)
             {
+                float s = UiDrawingHelper.GetDpiScale(this);
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
                 Color bg = _selected ? _palette.CardHoverBackground : (_hovered ? _palette.CardBackground : _palette.BadgeBackground);
                 Color border = _selected ? _palette.AccentColor : _palette.BorderColor;
+                float radius = Height / 2f;
 
                 using (var brush = new SolidBrush(bg))
                 using (var pen = new Pen(border, _selected ? 1.4f : 1f))
                 {
-                    UiDrawingHelper.FillRoundedRect(g, brush, 0, 0, Width - 1, Height - 1, 18f);
-                    UiDrawingHelper.DrawRoundedRect(g, pen, 0.5f, 0.5f, Width - 2f, Height - 2f, 18f);
+                    UiDrawingHelper.FillRoundedRect(g, brush, 0, 0, Width - 1, Height - 1, radius);
+                    UiDrawingHelper.DrawRoundedRect(g, pen, 0.5f, 0.5f, Width - 2f, Height - 2f, radius);
                 }
 
                 Color dotColor = _device.IsSleeping
@@ -1492,7 +1890,8 @@ namespace TrayBattery.UI
                         : _palette.AccentColor);
                 using (var dotBrush = new SolidBrush(dotColor))
                 {
-                    g.FillEllipse(dotBrush, 12f, Height / 2f - 3.5f, 7f, 7f);
+                    float d = 7f * s;
+                    g.FillEllipse(dotBrush, 12f * s, Height / 2f - d / 2f, d, d);
                 }
 
                 using (var textBrush = new SolidBrush(_selected ? _palette.PrimaryText : _palette.SecondaryText))
@@ -1500,8 +1899,8 @@ namespace TrayBattery.UI
                 using (var leftFmt = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                 using (var rightFmt = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
                 {
-                    var valRect = new RectangleF(Width - 56f, 0, 44f, Height);
-                    var nameRect = new RectangleF(24f, 0, Width - 82f, Height);
+                    var valRect = new RectangleF(Width - 56f * s, 0, 44f * s, Height);
+                    var nameRect = new RectangleF(24f * s, 0, Width - 82f * s, Height);
                     g.DrawString(_name, _font, textBrush, nameRect, leftFmt);
                     g.DrawString(_valText, _font, valBrush, valRect, rightFmt);
                 }

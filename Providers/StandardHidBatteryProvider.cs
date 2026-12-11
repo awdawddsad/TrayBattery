@@ -324,6 +324,90 @@ namespace TrayBattery.Providers
             return null;
         }
 
+        internal static bool HasStandardBatteryFeatureCap(HidEnumerationHelper.HidInterfaceEntry entry)
+        {
+            if (entry == null || string.IsNullOrEmpty(entry.DevicePath) ||
+                entry.FeatureReportLength == 0 || entry.NumberFeatureValueCaps == 0)
+            {
+                return false;
+            }
+
+            using (SafeFileHandle handle = HidEnumerationHelper.OpenHidForQuery(entry.DevicePath, 0))
+            {
+                if (handle == null || handle.IsInvalid)
+                {
+                    return false;
+                }
+
+                IntPtr preparsedData;
+                if (!Win32Native.HidD_GetPreparsedData(handle, out preparsedData))
+                {
+                    return false;
+                }
+
+                try
+                {
+                    ushort capCount = entry.NumberFeatureValueCaps;
+                    var caps = new Win32Native.HIDP_VALUE_CAPS[capCount];
+                    if (Win32Native.HidP_GetValueCaps(Win32Native.HidP_Feature, caps, ref capCount, preparsedData) != Win32Native.HIDP_STATUS_SUCCESS)
+                    {
+                        return false;
+                    }
+
+                    for (int i = 0; i < capCount; i++)
+                    {
+                        ushort matchedUsage;
+                        if (TryMatchBatteryUsage(caps[i], out matchedUsage))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                finally
+                {
+                    Win32Native.HidD_FreePreparsedData(preparsedData);
+                }
+            }
+
+            return false;
+        }
+
+        private static bool TryMatchBatteryUsage(Win32Native.HIDP_VALUE_CAPS cap, out ushort matchedUsage)
+        {
+            matchedUsage = 0;
+            if (cap.UsagePage == 0x06)
+            {
+                if (CapContainsUsage(cap, 0x20))
+                {
+                    matchedUsage = 0x20;
+                    return true;
+                }
+            }
+            else if (cap.UsagePage == 0x85)
+            {
+                if (CapContainsUsage(cap, 0x66))
+                {
+                    matchedUsage = 0x66;
+                    return true;
+                }
+                if (CapContainsUsage(cap, 0x65))
+                {
+                    matchedUsage = 0x65;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool CapContainsUsage(Win32Native.HIDP_VALUE_CAPS cap, ushort targetUsage)
+        {
+            if (cap.IsRange != 0)
+            {
+                return targetUsage >= cap.UsageMin && targetUsage <= cap.UsageMax;
+            }
+            return cap.Usage == targetUsage;
+        }
+
         private static int? TryReadStandardHidBattery(HidEnumerationHelper.HidInterfaceEntry entry)
         {
             SafeFileHandle handle = HidEnumerationHelper.OpenHidForQuery(entry.DevicePath, Win32Native.GENERIC_READ);
@@ -359,12 +443,8 @@ namespace TrayBattery.Providers
                     for (int i = 0; i < capCount; i++)
                     {
                         var cap = caps[i];
-                        ushort usage = cap.IsRange != 0 ? cap.UsageMin : cap.Usage;
-
-                        bool isGenericBattery = cap.UsagePage == 0x06 && usage == 0x20;
-                        bool isPowerBattery = cap.UsagePage == 0x85 && (usage == 0x66 || usage == 0x65);
-
-                        if (!isGenericBattery && !isPowerBattery)
+                        ushort usage;
+                        if (!TryMatchBatteryUsage(cap, out usage))
                         {
                             continue;
                         }

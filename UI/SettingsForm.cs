@@ -59,6 +59,7 @@ namespace TrayBattery.UI
             _monitor = monitor;
             _themeService = themeService;
 
+            SuspendLayout();
             _baseFont = new Font("Microsoft JhengHei UI", 9.5f);
             Text = "TrayBattery 設定與裝置管理";
             Width = 560;
@@ -71,8 +72,30 @@ namespace TrayBattery.UI
             UiDrawingHelper.ApplyAppIcon(this);
 
             BuildLayout();
+            UiDrawingHelper.EnableDpiScaling(this);
+            ResumeLayout(false);
+            PerformLayout();
+            UiDrawingHelper.ScaleListViewColumns(_deviceListView, UiDrawingHelper.GetDpiScale(this));
             ApplyTheme();
             LoadState();
+            _monitor.DevicesUpdated += OnMonitorDevicesUpdated;
+        }
+
+        private void OnMonitorDevicesUpdated(object sender, EventArgs e)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke((Action)(() =>
+                {
+                    if (IsDisposed || (_inlineRenameBox != null && _inlineRenameBox.Visible)) return;
+                    string selectedId = GetSelectedDevice()?.Id;
+                    PopulateDevices(selectedId);
+                }));
+            }
+            catch
+            {
+            }
         }
 
         private void BuildLayout()
@@ -232,7 +255,11 @@ namespace TrayBattery.UI
                 try
                 {
                     CustomHidRuleProvider.EnsureSampleFile();
-                    Process.Start("explorer.exe", CustomHidRuleProvider.GetDefaultDirectory());
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = CustomHidRuleProvider.GetDefaultDirectory(),
+                        UseShellExecute = true
+                    });
                 }
                 catch
                 {
@@ -377,7 +404,7 @@ namespace TrayBattery.UI
             CancelButton = _closeBtn;
         }
 
-        private void ApplyTheme()
+        public void ApplyTheme()
         {
             _activePalette = _themeService.GetFlyoutPalette(_monitor.GetConfigSnapshot().FlyoutTheme);
             ThemePalette palette = _activePalette;
@@ -420,6 +447,8 @@ namespace TrayBattery.UI
             _closeBtn.ForeColor = palette.PrimaryText;
 
             UiDrawingHelper.ApplyDwmDarkAndCorners(Handle, palette.IsDarkApp, roundedCorners: false);
+            _deviceListView?.Invalidate();
+            Invalidate(true);
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -444,6 +473,7 @@ namespace TrayBattery.UI
         {
             if (disposing)
             {
+                _monitor.DevicesUpdated -= OnMonitorDevicesUpdated;
                 _baseFont?.Dispose();
             }
             base.Dispose(disposing);
@@ -493,8 +523,9 @@ namespace TrayBattery.UI
             PopulateDevices();
         }
 
-        private void PopulateDevices()
+        private void PopulateDevices(string preserveSelectedId = null)
         {
+            _deviceListView.BeginUpdate();
             _deviceListView.Items.Clear();
             AppConfig cfg = _monitor.GetConfigSnapshot();
             IList<DeviceBatteryInfo> devices = _monitor.GetAllDevicesSnapshot();
@@ -509,8 +540,14 @@ namespace TrayBattery.UI
                 item.SubItems.Add(pct);
                 item.SubItems.Add(status);
                 item.Tag = dev;
+                if (!string.IsNullOrEmpty(preserveSelectedId) &&
+                    string.Equals(dev.Id, preserveSelectedId, StringComparison.OrdinalIgnoreCase))
+                {
+                    item.Selected = true;
+                }
                 _deviceListView.Items.Add(item);
             }
+            _deviceListView.EndUpdate();
             UpdateDeviceButtons();
         }
 
@@ -547,12 +584,13 @@ namespace TrayBattery.UI
             AppConfig cfgSnapshot = _monitor.GetConfigSnapshot();
             ThemePalette palette = _activePalette ?? _themeService.GetFlyoutPalette(cfgSnapshot.FlyoutTheme);
             Rectangle cellBounds = item.SubItems[0].Bounds;
-            int width = Math.Max(100, _deviceListView.Columns[0].Width - 2);
+            float scale = UiDrawingHelper.GetDpiScale(this);
+            int width = Math.Max(UiDrawingHelper.ScalePx(100, scale), _deviceListView.Columns[0].Width - 2);
 
             _inlineRenameDevice = dev;
             _inlineRenameBox.BackColor = palette.CardHoverBackground;
             _inlineRenameBox.ForeColor = palette.PrimaryText;
-            _inlineRenameBox.Bounds = new Rectangle(cellBounds.X + 2, cellBounds.Y, width, Math.Max(20, cellBounds.Height));
+            _inlineRenameBox.Bounds = new Rectangle(cellBounds.X + 2, cellBounds.Y, width, Math.Max(UiDrawingHelper.ScalePx(20, scale), cellBounds.Height));
             _inlineRenameBox.Text = cfgSnapshot.GetDisplayName(dev);
             _inlineRenameBox.Visible = true;
             _inlineRenameBox.Focus();

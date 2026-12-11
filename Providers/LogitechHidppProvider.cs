@@ -212,7 +212,7 @@ namespace TrayBattery.Providers
         private DeviceBatteryInfo ProbeDeviceIndex(SafeFileHandle handle, HidppChannel channel, byte deviceIndex, bool isReceiver, DateTime now)
         {
             // 1. Ping IRoot (feature 0x00, function 0x01 = getProtocolVersion)
-            byte[] pingResp = SendHidppRequest(handle, channel.IsLong, deviceIndex, (byte)FeatureIRoot, 0x01, 0x00, 0x00, 0xAA);
+            byte[] pingResp = SendHidppRequest(handle, channel, deviceIndex, (byte)FeatureIRoot, 0x01, 0x00, 0x00, 0xAA);
             if (pingResp == null)
             {
                 return null;
@@ -225,7 +225,7 @@ namespace TrayBattery.Providers
             }
 
             // 2. Query device name if feature 0x0005 is present
-            string deviceName = QueryDeviceName(handle, channel.IsLong, deviceIndex);
+            string deviceName = QueryDeviceName(handle, channel, deviceIndex);
             if (string.IsNullOrWhiteSpace(deviceName))
             {
                 deviceName = !string.IsNullOrWhiteSpace(channel.Entry.ProductString)
@@ -238,34 +238,34 @@ namespace TrayBattery.Providers
             bool isCharging = false;
             string extraInfo = null;
 
-            byte? unifiedIdx = GetFeatureIndex(handle, channel.IsLong, deviceIndex, FeatureUnifiedBattery);
+            byte? unifiedIdx = GetFeatureIndex(handle, channel, deviceIndex, FeatureUnifiedBattery);
             if (unifiedIdx.HasValue)
             {
-                byte[] resp = SendHidppRequest(handle, channel.IsLong, deviceIndex, unifiedIdx.Value, 0x01);
+                byte[] resp = SendHidppRequest(handle, channel, deviceIndex, unifiedIdx.Value, 0x01);
                 if (resp != null)
                 {
                     byte pct = resp[4];
                     byte coarseMask = resp[5];
-                    byte status = resp[6]; // 0=discharging, 1=recharging, 2=almost full, 3=full, 4=slow recharge
+                    byte status = resp[6]; // 0=discharging, 1=charging, 2=charging slow, 3=charging complete
                     if (pct == 0 && coarseMask != 0)
                     {
                         batteryPercent = MapCoarseLevel(coarseMask);
-                        isCharging = status >= 1 && status <= 4;
+                        isCharging = status >= 1 && status <= 3;
                     }
                     else if (pct <= 100)
                     {
                         batteryPercent = pct;
-                        isCharging = status >= 1 && status <= 4;
+                        isCharging = status >= 1 && status <= 3;
                     }
                 }
             }
 
             if (!batteryPercent.HasValue)
             {
-                byte? statusIdx = GetFeatureIndex(handle, channel.IsLong, deviceIndex, FeatureBatteryStatus);
+                byte? statusIdx = GetFeatureIndex(handle, channel, deviceIndex, FeatureBatteryStatus);
                 if (statusIdx.HasValue)
                 {
-                    byte[] resp = SendHidppRequest(handle, channel.IsLong, deviceIndex, statusIdx.Value, 0x00);
+                    byte[] resp = SendHidppRequest(handle, channel, deviceIndex, statusIdx.Value, 0x00);
                     if (resp != null)
                     {
                         byte pct = resp[4];
@@ -281,10 +281,10 @@ namespace TrayBattery.Providers
 
             if (!batteryPercent.HasValue)
             {
-                byte? voltIdx = GetFeatureIndex(handle, channel.IsLong, deviceIndex, FeatureBatteryVoltage);
+                byte? voltIdx = GetFeatureIndex(handle, channel, deviceIndex, FeatureBatteryVoltage);
                 if (voltIdx.HasValue)
                 {
-                    byte[] resp = SendHidppRequest(handle, channel.IsLong, deviceIndex, voltIdx.Value, 0x00);
+                    byte[] resp = SendHidppRequest(handle, channel, deviceIndex, voltIdx.Value, 0x00);
                     if (resp != null)
                     {
                         int mv = (resp[4] << 8) | resp[5];
@@ -301,10 +301,10 @@ namespace TrayBattery.Providers
 
             if (!batteryPercent.HasValue)
             {
-                byte? adcIdx = GetFeatureIndex(handle, channel.IsLong, deviceIndex, FeatureAdcMeasurement);
+                byte? adcIdx = GetFeatureIndex(handle, channel, deviceIndex, FeatureAdcMeasurement);
                 if (adcIdx.HasValue)
                 {
-                    byte[] resp = SendHidppRequest(handle, channel.IsLong, deviceIndex, adcIdx.Value, 0x00);
+                    byte[] resp = SendHidppRequest(handle, channel, deviceIndex, adcIdx.Value, 0x00);
                     if (resp != null)
                     {
                         int mv = (resp[4] << 8) | resp[5];
@@ -324,7 +324,6 @@ namespace TrayBattery.Providers
                 return null;
             }
 
-            string stableId;
             DeviceConnectionType connectionType;
             if (!isReceiver)
             {
@@ -333,18 +332,12 @@ namespace TrayBattery.Providers
                 {
                     deviceName += "-USB";
                 }
-                stableId = string.Format("logi-usb:{0:X4}:{1}",
-                    channel.Entry.ProductId,
-                    channel.Entry.SerialString ?? "usb");
             }
             else
             {
                 connectionType = DeviceConnectionType.Logitech24G;
-                stableId = string.Format("logi:{0:X4}:{1}:{2}",
-                    channel.Entry.ProductId,
-                    channel.Entry.SerialString ?? "usb",
-                    deviceIndex);
             }
+            string stableId = BuildStableDeviceId(channel.Entry, isReceiver, deviceIndex);
 
             return new DeviceBatteryInfo
             {
@@ -361,11 +354,24 @@ namespace TrayBattery.Providers
             };
         }
 
-        private static byte? GetFeatureIndex(SafeFileHandle handle, bool isLong, byte deviceIndex, ushort featureId)
+        internal static string BuildStableDeviceId(HidEnumerationHelper.HidInterfaceEntry entry, bool isReceiver, byte deviceIndex)
+        {
+            string uniquePart = !string.IsNullOrWhiteSpace(entry.SerialString)
+                ? entry.SerialString.Trim()
+                : HidProtocolHelper.BuildPhysicalDeviceKey(entry);
+
+            if (!isReceiver)
+            {
+                return string.Format("logi-usb:{0:X4}:{1}", entry.ProductId, uniquePart);
+            }
+            return string.Format("logi:{0:X4}:{1}:{2}", entry.ProductId, uniquePart, deviceIndex);
+        }
+
+        private static byte? GetFeatureIndex(SafeFileHandle handle, HidppChannel channel, byte deviceIndex, ushort featureId)
         {
             byte hi = (byte)(featureId >> 8);
             byte lo = (byte)(featureId & 0xFF);
-            byte[] resp = SendHidppRequest(handle, isLong, deviceIndex, (byte)FeatureIRoot, 0x00, hi, lo, 0x00);
+            byte[] resp = SendHidppRequest(handle, channel, deviceIndex, (byte)FeatureIRoot, 0x00, hi, lo, 0x00);
             if (resp == null || resp[4] == 0)
             {
                 return null;
@@ -373,15 +379,15 @@ namespace TrayBattery.Providers
             return resp[4];
         }
 
-        private static string QueryDeviceName(SafeFileHandle handle, bool isLong, byte deviceIndex)
+        private static string QueryDeviceName(SafeFileHandle handle, HidppChannel channel, byte deviceIndex)
         {
-            byte? nameIdx = GetFeatureIndex(handle, isLong, deviceIndex, FeatureDeviceName);
+            byte? nameIdx = GetFeatureIndex(handle, channel, deviceIndex, FeatureDeviceName);
             if (!nameIdx.HasValue)
             {
                 return null;
             }
 
-            byte[] lenResp = SendHidppRequest(handle, isLong, deviceIndex, nameIdx.Value, 0x00);
+            byte[] lenResp = SendHidppRequest(handle, channel, deviceIndex, nameIdx.Value, 0x00);
             if (lenResp == null)
             {
                 return null;
@@ -397,14 +403,15 @@ namespace TrayBattery.Providers
             bool reachedNull = false;
             while (bytes.Count < totalLength && !reachedNull)
             {
-                byte[] chunkResp = SendHidppRequest(handle, isLong, deviceIndex, nameIdx.Value, 0x01, (byte)bytes.Count);
+                byte[] chunkResp = SendHidppRequest(handle, channel, deviceIndex, nameIdx.Value, 0x01, (byte)bytes.Count);
                 if (chunkResp == null)
                 {
                     break;
                 }
 
                 int beforeCount = bytes.Count;
-                int available = chunkResp.Length - 4;
+                int logicalLen = chunkResp[0] == ShortReportId ? ShortReportLength : LongReportLength;
+                int available = Math.Min(chunkResp.Length, logicalLen) - 4;
                 for (int i = 0; i < available && bytes.Count < totalLength; i++)
                 {
                     byte b = chunkResp[4 + i];
@@ -430,9 +437,21 @@ namespace TrayBattery.Providers
             return Encoding.UTF8.GetString(bytes.ToArray()).Trim();
         }
 
+        internal static void ComputeReportBufferLengths(
+            bool isLong,
+            ushort outputReportLength,
+            ushort inputReportLength,
+            out int writeLength,
+            out int readLength)
+        {
+            int minPacketLen = isLong ? LongReportLength : ShortReportLength;
+            writeLength = Math.Max(minPacketLen, (int)outputReportLength);
+            readLength = Math.Max(minPacketLen, (int)inputReportLength);
+        }
+
         private static byte[] SendHidppRequest(
             SafeFileHandle handle,
-            bool isLong,
+            HidppChannel channel,
             byte deviceIndex,
             byte featureIndex,
             byte functionId,
@@ -440,9 +459,17 @@ namespace TrayBattery.Providers
             byte p1 = 0,
             byte p2 = 0)
         {
-            int packetLength = isLong ? LongReportLength : ShortReportLength;
-            byte[] writeBuf = new byte[packetLength];
-            writeBuf[0] = isLong ? LongReportId : ShortReportId;
+            int writeLength;
+            int readLength;
+            ComputeReportBufferLengths(
+                channel.IsLong,
+                channel.Entry.OutputReportLength,
+                channel.Entry.InputReportLength,
+                out writeLength,
+                out readLength);
+
+            byte[] writeBuf = new byte[writeLength];
+            writeBuf[0] = channel.IsLong ? LongReportId : ShortReportId;
             writeBuf[1] = deviceIndex;
             writeBuf[2] = featureIndex;
             writeBuf[3] = (byte)(((functionId & 0x0F) << 4) | (SoftwareId & 0x0F));
@@ -464,7 +491,7 @@ namespace TrayBattery.Providers
                     return null;
                 }
 
-                byte[] readBuf = new byte[packetLength];
+                byte[] readBuf = new byte[readLength];
                 int bytesRead;
                 if (!HidProtocolHelper.ReadOverlapped(handle, readBuf, remaining, out bytesRead) || bytesRead < 7)
                 {

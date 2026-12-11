@@ -221,7 +221,12 @@ namespace TrayBattery.Providers
             else if (string.Equals(mode, "InputOnly", StringComparison.OrdinalIgnoreCase))
             {
                 if (entry.InputReportLength <= 0) return null;
-                byte[] header = HidProtocolHelper.ParseHexBytes(rule.ExpectedHeaderHex);
+                byte[] header = null;
+                if (!string.IsNullOrWhiteSpace(rule.ExpectedHeaderHex))
+                {
+                    header = HidProtocolHelper.ParseHexBytes(rule.ExpectedHeaderHex);
+                    if (header == null) return null;
+                }
                 using (SafeFileHandle handle = HidProtocolHelper.OpenOverlappedHandle(entry.DevicePath, requireWrite: false))
                 {
                     if (handle == null || handle.IsInvalid) return null;
@@ -229,7 +234,7 @@ namespace TrayBattery.Providers
                         handle,
                         entry.InputReportLength,
                         timeoutMs,
-                        (buf, len) => MatchesHeader(buf, len, header));
+                        header != null ? (Func<byte[], int, bool>)((buf, len) => MatchesHeader(buf, len, header)) : null);
                 }
             }
             else
@@ -240,9 +245,15 @@ namespace TrayBattery.Providers
                     return null;
                 }
 
+                byte[] header = null;
+                if (!string.IsNullOrWhiteSpace(rule.ExpectedHeaderHex))
+                {
+                    header = HidProtocolHelper.ParseHexBytes(rule.ExpectedHeaderHex);
+                    if (header == null) return null;
+                }
+
                 byte[] padded = new byte[entry.OutputReportLength];
                 Buffer.BlockCopy(req, 0, padded, 0, req.Length);
-                byte[] header = HidProtocolHelper.ParseHexBytes(rule.ExpectedHeaderHex);
 
                 using (SafeFileHandle handle = HidProtocolHelper.OpenOverlappedHandle(entry.DevicePath, requireWrite: true))
                 {
@@ -301,20 +312,24 @@ namespace TrayBattery.Providers
                 return false;
             }
 
-            byte[] header = HidProtocolHelper.ParseHexBytes(rule.ExpectedHeaderHex);
-            if (!MatchesHeader(response, length, header))
+            if (!string.IsNullOrWhiteSpace(rule.ExpectedHeaderHex))
             {
-                return false;
+                byte[] header = HidProtocolHelper.ParseHexBytes(rule.ExpectedHeaderHex);
+                if (header == null || !MatchesHeader(response, length, header))
+                {
+                    return false;
+                }
             }
 
             byte mask = 0xFF;
             if (!string.IsNullOrWhiteSpace(rule.BatteryMaskHex))
             {
                 byte parsedMask;
-                if (HidProtocolHelper.TryParseHexByte(rule.BatteryMaskHex, out parsedMask))
+                if (!HidProtocolHelper.TryParseHexByte(rule.BatteryMaskHex, out parsedMask))
                 {
-                    mask = parsedMask;
+                    return false;
                 }
+                mask = parsedMask;
             }
 
             int maxVal = rule.BatteryMaxValue > 0 ? rule.BatteryMaxValue : 100;
@@ -327,10 +342,11 @@ namespace TrayBattery.Providers
                 if (!string.IsNullOrWhiteSpace(rule.ChargingBitMaskHex))
                 {
                     byte parsedChg;
-                    if (HidProtocolHelper.TryParseHexByte(rule.ChargingBitMaskHex, out parsedChg))
+                    if (!HidProtocolHelper.TryParseHexByte(rule.ChargingBitMaskHex, out parsedChg))
                     {
-                        chgMask = parsedChg;
+                        return false;
                     }
+                    chgMask = parsedChg;
                 }
                 isCharging = (response[rule.ChargingByteIndex] & chgMask) != 0;
             }
@@ -388,7 +404,10 @@ namespace TrayBattery.Providers
                 catch (Exception ex)
                 {
                     _lastLoadError = ex.Message;
-                    return _cachedRules ?? new List<CustomHidProtocolRule>();
+                    _cachedFileExists = false;
+                    _cachedWriteTimeUtc = DateTime.MinValue;
+                    _cachedRules = new List<CustomHidProtocolRule>();
+                    return _cachedRules;
                 }
             }
         }

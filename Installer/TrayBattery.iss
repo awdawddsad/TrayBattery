@@ -2,7 +2,9 @@
 ; 使用方式：安裝 Inno Setup 6 後直接開啟本檔編譯（F9），或執行 Build-Installer.ps1
 
 #define MyAppName "TrayBattery"
-#define MyAppVersion "1.1.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.1.0"
+#endif
 #define MyAppPublisher "TrayBattery"
 #define MyAppExeName "TrayBattery.exe"
 
@@ -17,7 +19,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 ; 預設不要求系統管理員權限，直接安裝到目前使用者的 AppData\Local\Programs\TrayBattery
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+PrivilegesRequiredOverridesAllowed=commandline dialog
 OutputDir=..\dist
 OutputBaseFilename=TrayBattery-Setup-{#MyAppVersion}
 SetupIconFile=..\Assets\TrayBattery.ico
@@ -73,6 +75,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "立即啟動 {#MyAppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent
 
 [Code]
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

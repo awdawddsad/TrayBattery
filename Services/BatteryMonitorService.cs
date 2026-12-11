@@ -23,16 +23,19 @@ namespace TrayBattery.Services
         private readonly System.Threading.Timer _debounceTimer;
         private readonly object _stateLock = new object();
         private readonly HashSet<string> _notifiedLowDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _removedDuringPoll = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         private int _isRefreshingFlag;
         private int _pendingRefreshFlag;
-        private bool _disposed;
+        private int _disposedFlag;
         private List<DeviceBatteryInfo> _currentDevices = new List<DeviceBatteryInfo>();
+
+        private bool IsDisposed => Interlocked.CompareExchange(ref _disposedFlag, 0, 0) != 0;
 
         public event EventHandler DevicesUpdated;
         public event EventHandler<LowBatteryEventArgs> LowBatteryTriggered;
 
-        public AppConfig Config { get; private set; }
+        private AppConfig Config { get; set; }
         public bool IsDemoMode { get; }
         public DateTime? LastPollTime { get; private set; }
         public bool IsRefreshing => Interlocked.CompareExchange(ref _isRefreshingFlag, 0, 0) != 0;
@@ -72,7 +75,12 @@ namespace TrayBattery.Services
                 {
                     if (kv.Value != null)
                     {
-                        _currentDevices.Add(kv.Value.ToDeviceInfo(isSleeping: true));
+                        var restored = kv.Value.ToDeviceInfo(isSleeping: true);
+                        string provKey = ResolveProviderKey(restored);
+                        if (string.IsNullOrEmpty(provKey) || Config.IsProviderEnabled(provKey))
+                        {
+                            _currentDevices.Add(restored);
+                        }
                     }
                 }
             }
@@ -109,13 +117,38 @@ namespace TrayBattery.Services
             lock (_stateLock)
             {
                 return _currentDevices
-                    .Where(d => !Config.IsHidden(d.Id))
+                    .Where(d => !Config.IsHidden(d.Id) && IsDeviceProviderEnabled(d, Config))
                     .Select(d => d.Clone())
                     .OrderBy(d => d.IsSleeping)
                     .ThenBy(d => d.BatteryPercent ?? 999)
                     .ThenBy(d => Config.GetDisplayName(d), StringComparer.CurrentCultureIgnoreCase)
                     .ToList();
             }
+        }
+
+        internal static string ResolveProviderKey(DeviceBatteryInfo dev)
+        {
+            if (dev == null) return null;
+            if (!string.IsNullOrEmpty(dev.ProviderKey)) return dev.ProviderKey;
+            string id = dev.Id ?? string.Empty;
+            if (id.StartsWith("bt:", StringComparison.OrdinalIgnoreCase)) return "bluetooth";
+            if (id.StartsWith("logi:", StringComparison.OrdinalIgnoreCase) || id.StartsWith("logi-usb:", StringComparison.OrdinalIgnoreCase)) return "logitech";
+            if (id.StartsWith("razer:", StringComparison.OrdinalIgnoreCase)) return "razer";
+            if (id.StartsWith("sony:", StringComparison.OrdinalIgnoreCase)) return "sony";
+            if (id.StartsWith("headset:", StringComparison.OrdinalIgnoreCase)) return "headset";
+            if (id.StartsWith("vendor:", StringComparison.OrdinalIgnoreCase)) return "vendor_wireless";
+            if (id.StartsWith("hid:", StringComparison.OrdinalIgnoreCase)) return "standard_hid";
+            if (id.StartsWith("customhid:", StringComparison.OrdinalIgnoreCase)) return "custom_hid";
+            if (id.StartsWith("manual-usb:", StringComparison.OrdinalIgnoreCase)) return "manual_usb";
+            if (id.StartsWith("demo:", StringComparison.OrdinalIgnoreCase)) return "simulated";
+            return null;
+        }
+
+        private static bool IsDeviceProviderEnabled(DeviceBatteryInfo dev, AppConfig cfg)
+        {
+            if (dev == null || cfg == null) return true;
+            string key = ResolveProviderKey(dev);
+            return string.IsNullOrEmpty(key) || cfg.IsProviderEnabled(key);
         }
 
         public bool IsStale(int maxAgeSeconds)
@@ -174,15 +207,21 @@ namespace TrayBattery.Services
                     .ThenByDescending(d => d.LastUpdated)
                     .FirstOrDefault();
 
-                if (bestLive != null)
+                DeviceBatteryInfo winner = bestLive ?? bucket.OrderByDescending(d => d.LastUpdated).First();
+                var aliases = new List<string>();
+                for (int i = 0; i < bucket.Count; i++)
                 {
-                    merged.Add(bestLive);
+                    if (!string.Equals(bucket[i].Id, winner.Id, StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrEmpty(bucket[i].Id))
+                    {
+                        aliases.Add(bucket[i].Id);
+                    }
                 }
-                else
+                if (aliases.Count > 0)
                 {
-                    // All entries sleeping: keep only the most recently updated entry
-                    merged.Add(bucket.OrderByDescending(d => d.LastUpdated).First());
+                    winner.AliasIds = aliases;
                 }
+                merged.Add(winner);
             }
 
             return merged
@@ -202,6 +241,16 @@ namespace TrayBattery.Services
             return _historyService.GetRecentSamples(deviceId);
         }
 
+        public IList<BatterySample> GetDeviceHistorySnapshot(DeviceBatteryInfo device)
+        {
+            if (device == null || string.IsNullOrEmpty(device.Id)) return new List<BatterySample>();
+            if (IsDemoMode && device.Id.StartsWith("demo:", StringComparison.OrdinalIgnoreCase))
+            {
+                return BuildDemoHistory(device.Id);
+            }
+            return _historyService.GetRecentSamplesForIds(CollectDeviceAndAliasIds(device));
+        }
+
         public string GetEstimatedRemainingText(DeviceBatteryInfo device)
         {
             if (device == null || string.IsNullOrEmpty(device.Id) || device.IsSleeping || device.IsCharging || !device.BatteryPercent.HasValue)
@@ -215,8 +264,24 @@ namespace TrayBattery.Services
                 return BatteryHistoryService.FormatRemainingTime(demoEst);
             }
 
-            TimeSpan? est = _historyService.EstimateRemainingTime(device.Id, device, DateTime.UtcNow);
+            TimeSpan? est = _historyService.EstimateRemainingTime(CollectDeviceAndAliasIds(device), device, DateTime.UtcNow);
             return BatteryHistoryService.FormatRemainingTime(est);
+        }
+
+        private static List<string> CollectDeviceAndAliasIds(DeviceBatteryInfo device)
+        {
+            var ids = new List<string> { device.Id };
+            if (device.AliasIds != null)
+            {
+                for (int i = 0; i < device.AliasIds.Count; i++)
+                {
+                    if (!string.IsNullOrEmpty(device.AliasIds[i]))
+                    {
+                        ids.Add(device.AliasIds[i]);
+                    }
+                }
+            }
+            return ids;
         }
 
         private static IList<BatterySample> BuildDemoHistory(string deviceId)
@@ -261,13 +326,16 @@ namespace TrayBattery.Services
 
         public void TriggerDebouncedRefresh(int delayMs = 900)
         {
-            if (_disposed) return;
-            _debounceTimer.Change(delayMs, Timeout.Infinite);
+            lock (_stateLock)
+            {
+                if (IsDisposed) return;
+                _debounceTimer.Change(delayMs, Timeout.Infinite);
+            }
         }
 
         public void RefreshNowAsync()
         {
-            if (_disposed) return;
+            if (IsDisposed) return;
 
             if (Interlocked.CompareExchange(ref _isRefreshingFlag, 1, 0) != 0)
             {
@@ -281,8 +349,11 @@ namespace TrayBattery.Services
                 bool completed = false;
                 try
                 {
-                    alerts = ExecuteRefreshCore();
-                    completed = true;
+                    if (!IsDisposed)
+                    {
+                        alerts = ExecuteRefreshCore();
+                        completed = !IsDisposed;
+                    }
                 }
                 catch
                 {
@@ -293,19 +364,20 @@ namespace TrayBattery.Services
                     Interlocked.Exchange(ref _isRefreshingFlag, 0);
                 }
 
-                if (completed)
+                if (completed && !IsDisposed)
                 {
                     DevicesUpdated?.Invoke(this, EventArgs.Empty);
                     if (alerts != null)
                     {
                         foreach (var alert in alerts)
                         {
+                            if (IsDisposed) break;
                             LowBatteryTriggered?.Invoke(this, alert);
                         }
                     }
                 }
 
-                if (!_disposed && Interlocked.Exchange(ref _pendingRefreshFlag, 0) != 0)
+                if (!IsDisposed && Interlocked.Exchange(ref _pendingRefreshFlag, 0) != 0)
                 {
                     RefreshNowAsync();
                 }
@@ -371,8 +443,10 @@ namespace TrayBattery.Services
             AppConfig snapshotToSave = null;
             lock (_stateLock)
             {
+                if (IsDisposed) return;
                 updater(Config);
                 Config.EnsureDefaults();
+                _currentDevices.RemoveAll(d => !IsDeviceProviderEnabled(d, Config));
                 if (!IsDemoMode)
                 {
                     snapshotToSave = Config.CloneSnapshot();
@@ -384,10 +458,13 @@ namespace TrayBattery.Services
 
             if (snapshotToSave != null)
             {
-                TrySaveSnapshot(snapshotToSave);
+                TrySaveSnapshot(snapshotToSave, isUserInitiated: true);
             }
 
-            DevicesUpdated?.Invoke(this, EventArgs.Empty);
+            if (!IsDisposed)
+            {
+                DevicesUpdated?.Invoke(this, EventArgs.Empty);
+            }
         }
 
         public void AddManualUsbDevice(ManualUsbDeviceEntry entry, string customName)
@@ -397,6 +474,8 @@ namespace TrayBattery.Services
             AppConfig snapshotToSave = null;
             lock (_stateLock)
             {
+                if (IsDisposed) return;
+                _removedDuringPoll.Remove(entry.Id);
                 Config.ManualUsbDevices.RemoveAll(e => string.Equals(e.Id, entry.Id, StringComparison.OrdinalIgnoreCase));
                 Config.ManualUsbDevices.Add(entry.Clone());
                 Config.SetHidden(entry.Id, false);
@@ -419,7 +498,7 @@ namespace TrayBattery.Services
 
             if (snapshotToSave != null)
             {
-                TrySaveSnapshot(snapshotToSave);
+                TrySaveSnapshot(snapshotToSave, isUserInitiated: true);
             }
 
             RefreshNowAsync();
@@ -437,6 +516,8 @@ namespace TrayBattery.Services
             AppConfig snapshotToSave = null;
             lock (_stateLock)
             {
+                if (IsDisposed) return;
+                _removedDuringPoll.Add(deviceId);
                 _currentDevices.RemoveAll(d => string.Equals(d.Id, deviceId, StringComparison.OrdinalIgnoreCase));
                 Config.ManualUsbDevices.RemoveAll(e => string.Equals(e.Id, deviceId, StringComparison.OrdinalIgnoreCase));
                 Config.LastKnownDevices.Remove(deviceId);
@@ -454,21 +535,32 @@ namespace TrayBattery.Services
 
             if (snapshotToSave != null)
             {
-                TrySaveSnapshot(snapshotToSave);
+                TrySaveSnapshot(snapshotToSave, isUserInitiated: true);
             }
 
             _historyService.RemoveDevice(deviceId);
-            DevicesUpdated?.Invoke(this, EventArgs.Empty);
+            if (!IsDisposed)
+            {
+                DevicesUpdated?.Invoke(this, EventArgs.Empty);
+            }
         }
 
         private List<LowBatteryEventArgs> ExecuteRefreshCore()
         {
-            AppConfig cfgSnapshot = GetConfigSnapshot();
+            AppConfig cfgSnapshot;
+            lock (_stateLock)
+            {
+                if (IsDisposed) return null;
+                _removedDuringPoll.Clear();
+                cfgSnapshot = Config.CloneSnapshot();
+            }
+
             var freshList = new List<DeviceBatteryInfo>();
             using (PollScanCache.BeginScope())
             {
                 foreach (var provider in _providers)
                 {
+                    if (IsDisposed) return null;
                     if (!cfgSnapshot.IsProviderEnabled(provider.ProviderKey))
                     {
                         continue;
@@ -479,6 +571,13 @@ namespace TrayBattery.Services
                         var list = provider.QueryDevices();
                         if (list != null)
                         {
+                            for (int i = 0; i < list.Count; i++)
+                            {
+                                if (list[i] != null && string.IsNullOrEmpty(list[i].ProviderKey))
+                                {
+                                    list[i].ProviderKey = provider.ProviderKey;
+                                }
+                            }
                             freshList.AddRange(list);
                         }
                     }
@@ -490,16 +589,18 @@ namespace TrayBattery.Services
             }
 
             var lowNotifications = new List<LowBatteryEventArgs>();
+            var acceptedLiveList = new List<DeviceBatteryInfo>();
             AppConfig snapshotToSave = null;
 
             lock (_stateLock)
             {
+                if (IsDisposed) return null;
                 var merged = new Dictionary<string, DeviceBatteryInfo>(StringComparer.OrdinalIgnoreCase);
 
-                // Seed with previous devices marked sleeping
+                // Seed with previous devices marked sleeping (dropping devices belonging to disabled providers)
                 foreach (var prev in _currentDevices)
                 {
-                    if (string.IsNullOrEmpty(prev.Id)) continue;
+                    if (string.IsNullOrEmpty(prev.Id) || !IsDeviceProviderEnabled(prev, Config)) continue;
                     var sleepingCopy = prev.Clone();
                     sleepingCopy.IsSleeping = true;
                     sleepingCopy.IsCharging = false;
@@ -508,10 +609,21 @@ namespace TrayBattery.Services
 
                 bool configDirty = false;
 
-                // Overlay live query results
+                // Overlay live query results (skipping devices explicitly removed while this poll was in flight)
                 foreach (var live in freshList)
                 {
-                    if (string.IsNullOrEmpty(live.Id)) continue;
+                    if (live == null || string.IsNullOrEmpty(live.Id)) continue;
+                    if (_removedDuringPoll.Contains(live.Id))
+                    {
+                        continue;
+                    }
+                    if (live.Id.StartsWith("manual-usb:", StringComparison.OrdinalIgnoreCase) &&
+                        !Config.ManualUsbDevices.Any(m => m != null && string.Equals(m.Id, live.Id, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+
+                    acceptedLiveList.Add(live);
                     merged[live.Id] = live;
 
                     if (!IsDemoMode && !live.Id.StartsWith("demo:", StringComparison.OrdinalIgnoreCase))
@@ -525,6 +637,7 @@ namespace TrayBattery.Services
                     }
                 }
 
+                _removedDuringPoll.Clear();
                 _currentDevices = merged.Values.ToList();
                 LastPollTime = DateTime.Now;
 
@@ -563,22 +676,22 @@ namespace TrayBattery.Services
 
             if (snapshotToSave != null)
             {
-                TrySaveSnapshot(snapshotToSave);
+                TrySaveSnapshot(snapshotToSave, isUserInitiated: false);
             }
 
-            if (!IsDemoMode)
+            if (!IsDemoMode && acceptedLiveList.Count > 0)
             {
-                _historyService.RecordSamples(freshList, DateTime.UtcNow);
+                _historyService.RecordSamples(acceptedLiveList, DateTime.UtcNow);
             }
 
             return lowNotifications;
         }
 
-        private void TrySaveSnapshot(AppConfig snapshot)
+        private void TrySaveSnapshot(AppConfig snapshot, bool isUserInitiated)
         {
             try
             {
-                _configService.Save(snapshot);
+                _configService.Save(snapshot, isUserInitiated);
             }
             catch
             {
@@ -600,10 +713,12 @@ namespace TrayBattery.Services
 
         public void Dispose()
         {
-            if (_disposed) return;
-            _disposed = true;
-            _pollTimer?.Dispose();
-            _debounceTimer?.Dispose();
+            lock (_stateLock)
+            {
+                if (Interlocked.Exchange(ref _disposedFlag, 1) != 0) return;
+                _pollTimer?.Dispose();
+                _debounceTimer?.Dispose();
+            }
         }
     }
 }
